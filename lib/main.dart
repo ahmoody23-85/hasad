@@ -49,7 +49,7 @@ class _ShellState extends State<Shell> {
   );
 }
 
-Widget card(Widget child) => Card(elevation: 0, color: Colors.white, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18), side: BorderSide(color: green.withOpacity(.12))), child: Padding(padding: const EdgeInsets.all(16), child: child));
+Widget card(Widget child) => Card(elevation: 0, color: Colors.white, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18), side: BorderSide(color: green.withValues(alpha: .12))), child: Padding(padding: const EdgeInsets.all(16), child: child));
 
 class HomePage extends StatelessWidget {
   const HomePage({super.key});
@@ -102,7 +102,7 @@ class _ScanState extends State<ScanPage> {
     finally { if (mounted) setState(() => loading = false); }
   }
   @override Widget build(BuildContext context) => ListView(padding: const EdgeInsets.all(16), children: [
-    Container(height: 300, decoration: BoxDecoration(color: const Color(0xFFE8F5E9), borderRadius: BorderRadius.circular(20), border: Border.all(color: green.withOpacity(.2))),
+    Container(height: 300, decoration: BoxDecoration(color: const Color(0xFFE8F5E9), borderRadius: BorderRadius.circular(20), border: Border.all(color: green.withValues(alpha: .2))),
       child: image == null ? const Center(child: Column(mainAxisSize: MainAxisSize.min, children: [Icon(Icons.eco, size: 72, color: green), Text('صوّر الورقة أو الثمرة أو الجزء المصاب بوضوح')])) : ClipRRect(borderRadius: BorderRadius.circular(20), child: Image.file(image!, fit: BoxFit.cover))),
     const SizedBox(height: 14),
     Row(children: [
