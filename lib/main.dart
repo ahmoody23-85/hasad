@@ -87,7 +87,7 @@ class _ScanState extends State<ScanPage> {
       final bytes = await image!.readAsBytes();
       final mime = image!.path.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg';
       final uri = Uri.parse('https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent');
-      final prompt = '''أنت مهندس زراعي خبير في المحاصيل المصرية والعربية. حلل صورة النبات وأعد JSON فقط بالمفاتيح: crop اسم المحصول، disease اسم المرض أو الآفة أو سليم، severity درجة الخطورة، treatment العلاج المقترح الآمن دون جرعات مبيدات محددة، prevention نصائح الوقاية، confidence نسبة الثقة. إن لم تكن الصورة نباتًا فاذكر ذلك بوضوح.''';
+      const prompt = '''أنت مهندس زراعي خبير في المحاصيل المصرية والعربية. حلل صورة النبات وأعد JSON فقط بالمفاتيح: crop اسم المحصول، disease اسم المرض أو الآفة أو سليم، severity درجة الخطورة، treatment العلاج المقترح الآمن دون جرعات مبيدات محددة، prevention نصائح الوقاية، confidence نسبة الثقة. إن لم تكن الصورة نباتًا فاذكر ذلك بوضوح.''';
       final r = await http.post(uri, headers: {'Content-Type': 'application/json', 'x-goog-api-key': geminiKey}, body: jsonEncode({'contents':[{'parts':[{'text':prompt},{'inline_data':{'mime_type':mime,'data':base64Encode(bytes)}}]}], 'generationConfig':{'responseMimeType':'application/json'}}));
       if (r.statusCode != 200) throw Exception('Gemini ${r.statusCode}');
       final data = jsonDecode(r.body);
@@ -159,9 +159,9 @@ class _CalculatorState extends State<CalculatorPage> {
     rows = [for (int w = 1; w <= 4; w++) [
       'الأسبوع $w',
       '${(crop.water * feddan * soilWater * irr * growth).toStringAsFixed(0)} م³',
-      '${(crop.n * soilFert / weeks).toStringAsFixed(1)}',
-      '${(crop.p * soilFert / weeks).toStringAsFixed(1)}',
-      '${(crop.k * soilFert / weeks).toStringAsFixed(1)}',
+      (crop.n * soilFert / weeks).toStringAsFixed(1),
+      (crop.p * soilFert / weeks).toStringAsFixed(1),
+      (crop.k * soilFert / weeks).toStringAsFixed(1),
     ]];
     final summary = '${crop.name} | $feddan فدان | $soil | $irrigation | ماء أسبوعي ${(crop.water * feddan * soilWater * irr * growth).toStringAsFixed(0)} م³';
     saved = [summary, ...saved].take(10).toList();
