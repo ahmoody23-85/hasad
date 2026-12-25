@@ -1,0 +1,85 @@
+# ============================================================
+# Hasad Flutter .gitignore
+# ============================================================
+
+# --- Secrets: never commit API keys or credentials ---
+.env
+.env.*
+!.env.example
+secrets.dart
+**/secrets.dart
+lib/secrets.dart
+lib/config/secrets.dart
+*.keystore
+*.jks
+key.properties
+**/key.properties
+google-services.json
+GoogleService-Info.plist
+firebase_options.dart
+*.pem
+*.key
+*.p12
+credentials.json
+service-account*.json
+
+# --- Flutter / Dart ---
+.dart_tool/
+.packages
+.pub-cache/
+.pub/
+build/
+coverage/
+doc/api/
+.flutter-plugins
+.flutter-plugins-dependencies
+# pubspec.lock is committed for this application for reproducible builds.
+
+# --- Android ---
+android/.gradle/
+android/app/build/
+android/build/
+android/local.properties
+android/captures/
+android/.cxx/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+bin/
+gen/
+out/
+
+# --- iOS / macOS ---
+ios/Pods/
+ios/.symlinks/
+ios/Flutter/Flutter.framework
+ios/Flutter/Flutter.podspec
+ios/Flutter/App.framework
+ios/Flutter/Generated.xcconfig
+ios/Flutter/flutter_export_environment.sh
+macos/Pods/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+
+# --- IDEs and editors ---
+.idea/
+*.iml
+.vscode/
+!.vscode/extensions.json
+*.swp
+*~
+
+# --- Operating systems ---
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# --- Logs and temporary files ---
+*.log
+*.tmp
+*.temp
+*.bak
+*.orig
