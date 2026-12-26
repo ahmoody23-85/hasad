@@ -6228,7 +6228,7 @@ class _PestMapPageState extends State<PestMapPage> {
                                     shape: BoxShape.circle,
                                     color: (byCenter[center] ?? 0) == 0
                                         ? const Color(0xFFDCE7DA)
-                                        : Colors.red.withValues(alpha: 0.75),
+                                        : Colors.red.withOpacity(0.75),
                                   ),
                                 ),
                               ),
