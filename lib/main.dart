@@ -31,6 +31,48 @@ const geminiModels = <String>[
   'gemini-3.8-flash',
 ];
 
+/// يجهّز الرد للنطق بلغة سهلة على المزارع.
+///
+/// يزيل علامات التنسيق والكلمات الإنجليزية الشائعة، ويحوّل النسب
+/// والاختصارات إلى كلمات مفهومة، ويضيف وقفات بين الجمل والخطوات.
+String simpleSpokenArabic(String text) {
+  var clean = text
+      .replaceAll(RegExp(r'[*#>`_~]'), '')
+      .replaceAll(RegExp(r'\[(.*?)\]\(.*?\)'), r'$1')
+      .replaceAll('%', ' في المية')
+      .replaceAll('٪', ' في المية')
+      .replaceAll(RegExp(r'\bGemini\b', caseSensitive: false), 'خدمة الذكاء')
+      .replaceAll(RegExp(r'\bAPI\b', caseSensitive: false), 'الخدمة')
+      .replaceAll(RegExp(r'\bNPK\b', caseSensitive: false),
+          'النيتروجين والفوسفور والبوتاسيوم')
+      .replaceAll(RegExp(r'\bkg\b', caseSensitive: false), 'كيلو')
+      .replaceAll(RegExp(r'\bg\b', caseSensitive: false), 'جرام')
+      .replaceAll(RegExp(r'\bcm\b', caseSensitive: false), 'سنتيمتر')
+      .replaceAll(RegExp(r'\bmm\b', caseSensitive: false), 'مليمتر')
+      .replaceAll(RegExp(r'[A-Za-z]+'), '')
+      .replaceAll(RegExp(r'[ \t]+'), ' ')
+      .trim();
+
+  // كل خطوة مرقمة تبدأ بعد وقفة واضحة، من غير نطق الرقم كجزء ملتصق.
+  clean = clean.replaceAllMapped(
+    RegExp(r'(^|\n)\s*(\d+)[\).\-]\s*'),
+    (m) => '\nالخطوة ${m.group(2)}. ',
+  );
+  clean = clean
+      .replaceAll(RegExp(r'\s*\n+\s*'), '. ')
+      .replaceAllMapped(
+        RegExp(r'([.!؟?])\s*'),
+        (m) => '${m.group(1)} ',
+      )
+      .replaceAll(RegExp(r'\.{2,}'), '.')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+  if (clean.isNotEmpty && !RegExp(r'[.!؟?]$').hasMatch(clean)) {
+    clean = '$clean.';
+  }
+  return clean;
+}
+
 class GeminiException implements Exception {
   GeminiException(this.message);
   final String message;
@@ -1365,23 +1407,172 @@ const plantLibrary = <PlantInfo>[
       'تهوية وإزالة الأوراق المصابة.',
       Icons.local_florist_outlined),
   // حشائش حقول شائعة في مصر — مكافحة عامة آمنة دون جرعات مبيدات
-  PlantInfo('الزمير (الشوفان البري)','حشائش','شتوي','حشيشة نجيلية شتوية تشبه القمح والشعير في بدايتها وتنافسهما بشدة.','تظهر في القمح والشعير والبرسيم.','لا تسميد لها؛ تقليل النيتروجين الزائد يحد من نشاطها.','تُقلع يدويًا قبل تكوين السنابل والبذور.','تنافس المحصول على الماء والغذاء والضوء.','تقاوي نظيفة معتمدة، عزيق مبكر، وقلع النباتات قبل بذرها وحرقها خارج الحقل.',Icons.grass),
-  PlantInfo('أبو ركبة (الفلارس)','حشائش','شتوي','حشيشة نجيلية شتوية في القمح والبرسيم، سريعة الانتشار بالبذور.','تظهر في القمح والشعير والبرسيم.','—','تُزال قبل تكوين البذور.','منافسة شديدة في المراحل الأولى.','تقاوي نظيفة، زراعة في الموعد، وعزيق وقلع مبكر.',Icons.grass),
-  PlantInfo('النجيل البلدي','حشائش','معمّر صيفي','حشيشة معمرة زاحفة بالريزومات، من أصعب حشائش الصيف والخضر والبساتين.','تظهر في الذرة والخضر والموالح والحدائق.','—','يُجمع ويُزال بجذوره وريزوماته قدر الإمكان.','تخنق المحصول وتنافسه وتأوي الآفات.','حرث عميق صيفًا وتشميس، إزالة الريزومات، وعدم نقل تربة ملوثة بها.',Icons.grass),
-  PlantInfo('السعد','حشائش','معمّر','حشيشة معمرة بدرنات تحت الأرض، شائعة في الخضر والبطاطس والأراضي الرطبة.','تظهر في الخضر والبطاطس والذرة.','—','يُقلع بدرناته قبل انتشارها.','منافسة قوية وصعوبة مكافحة بعد الانتشار.','منع دخوله بتقاوي وتربة نظيفة، قلع مبكر متكرر، وتجفيف وتشميس التربة.',Icons.grass),
-  PlantInfo('رجلة (بقلة)','حشائش','صيفي','حشيشة عريضة الأوراق لحمية سريعة النمو في الخضر الصيفية، تؤكل في بعض المناطق.','تظهر في الطماطم والخيار والذرة.','—','تُقلع قبل الإزهار وتكوين البذور الكثيرة.','تنافس وتغطي الشتلات الصغيرة.','عزيق مبكر ومتكرر وتغطية التربة بالملش.',Icons.eco_outlined),
-  PlantInfo('عليق (عويجة)','حشائش','معمّر متسلق','حشيشة متسلقة تلتف على المحصول، شائعة في البرسيم والقمح والبساتين.','تظهر في البرسيم والقمح والموالح.','—','تُزال قبل بذرها مع الجزء الملتف.','تخنق النبات وتعيق الحصاد.','تقاوي برسيم نظيفة خالية من بذورها، وقلع مبكر.',Icons.spa),
-  PlantInfo('الهالوك','حشائش','شتوي طفيلي','نبات طفيلي بلا كلوروفيل يتطفل على جذور الفول والطماطم وغيرهما، من أخطر الحشائش.','يتطفل على الفول البلدي والطماطم والباذنجان.','—','تُقلع شماريخه قبل بذرها وتُحرق خارج الحقل.','يضعف المحصول بشدة وقد يدمره.','دورة زراعية طويلة، تقاوي نظيفة، قلع الشماريخ قبل البذر وعدم تركها بالحقل.',Icons.warning_amber_outlined),
-  PlantInfo('الحامول','حشائش','طفيلي متسلق','خيوط صفراء طفيلية تلتف على البرسيم والخضر وتمتص غذاءها.','يتطفل على البرسيم والطماطم والبصل.','—','يُزال مع الجزء المصاب من العائل ويُحرق.','ينتشر بسرعة ويضعف المحصول.','تقاوي نظيفة، عزل البقع المصابة وإزالتها مبكرًا وحرقها.',Icons.warning_amber_outlined),
-  PlantInfo('الزربيح','حشائش','صيفي','حشيشة نجيلية صيفية في الذرة والخضر، تشبه الذرة صغيرة.','تظهر في الذرة والقطن والخضر.','—','تُعزق قبل تكوين البذور.','منافسة مبكرة شديدة.','عزيق مبكر وزراعة على خطوط لتسهيل العزيق.',Icons.grass),
-  PlantInfo('أم اللبن (لبينة)','حشائش','شتوي/ربيعي','حشيشة عريضة الأوراق ذات عصارة لبنية في القمح والبرسيم والخضر.','تظهر في القمح والبرسيم والخضر الشتوية.','—','تُقلع قبل البذر.','منافسة وإعاقة للحصاد.','عزيق وقلع مبكر وتقاوي نظيفة.',Icons.eco_outlined),
+  PlantInfo(
+      'الزمير (الشوفان البري)',
+      'حشائش',
+      'شتوي',
+      'حشيشة نجيلية شتوية تشبه القمح والشعير في بدايتها وتنافسهما بشدة.',
+      'تظهر في القمح والشعير والبرسيم.',
+      'لا تسميد لها؛ تقليل النيتروجين الزائد يحد من نشاطها.',
+      'تُقلع يدويًا قبل تكوين السنابل والبذور.',
+      'تنافس المحصول على الماء والغذاء والضوء.',
+      'تقاوي نظيفة معتمدة، عزيق مبكر، وقلع النباتات قبل بذرها وحرقها خارج الحقل.',
+      Icons.grass),
+  PlantInfo(
+      'أبو ركبة (الفلارس)',
+      'حشائش',
+      'شتوي',
+      'حشيشة نجيلية شتوية في القمح والبرسيم، سريعة الانتشار بالبذور.',
+      'تظهر في القمح والشعير والبرسيم.',
+      '—',
+      'تُزال قبل تكوين البذور.',
+      'منافسة شديدة في المراحل الأولى.',
+      'تقاوي نظيفة، زراعة في الموعد، وعزيق وقلع مبكر.',
+      Icons.grass),
+  PlantInfo(
+      'النجيل البلدي',
+      'حشائش',
+      'معمّر صيفي',
+      'حشيشة معمرة زاحفة بالريزومات، من أصعب حشائش الصيف والخضر والبساتين.',
+      'تظهر في الذرة والخضر والموالح والحدائق.',
+      '—',
+      'يُجمع ويُزال بجذوره وريزوماته قدر الإمكان.',
+      'تخنق المحصول وتنافسه وتأوي الآفات.',
+      'حرث عميق صيفًا وتشميس، إزالة الريزومات، وعدم نقل تربة ملوثة بها.',
+      Icons.grass),
+  PlantInfo(
+      'السعد',
+      'حشائش',
+      'معمّر',
+      'حشيشة معمرة بدرنات تحت الأرض، شائعة في الخضر والبطاطس والأراضي الرطبة.',
+      'تظهر في الخضر والبطاطس والذرة.',
+      '—',
+      'يُقلع بدرناته قبل انتشارها.',
+      'منافسة قوية وصعوبة مكافحة بعد الانتشار.',
+      'منع دخوله بتقاوي وتربة نظيفة، قلع مبكر متكرر، وتجفيف وتشميس التربة.',
+      Icons.grass),
+  PlantInfo(
+      'رجلة (بقلة)',
+      'حشائش',
+      'صيفي',
+      'حشيشة عريضة الأوراق لحمية سريعة النمو في الخضر الصيفية، تؤكل في بعض المناطق.',
+      'تظهر في الطماطم والخيار والذرة.',
+      '—',
+      'تُقلع قبل الإزهار وتكوين البذور الكثيرة.',
+      'تنافس وتغطي الشتلات الصغيرة.',
+      'عزيق مبكر ومتكرر وتغطية التربة بالملش.',
+      Icons.eco_outlined),
+  PlantInfo(
+      'عليق (عويجة)',
+      'حشائش',
+      'معمّر متسلق',
+      'حشيشة متسلقة تلتف على المحصول، شائعة في البرسيم والقمح والبساتين.',
+      'تظهر في البرسيم والقمح والموالح.',
+      '—',
+      'تُزال قبل بذرها مع الجزء الملتف.',
+      'تخنق النبات وتعيق الحصاد.',
+      'تقاوي برسيم نظيفة خالية من بذورها، وقلع مبكر.',
+      Icons.spa),
+  PlantInfo(
+      'الهالوك',
+      'حشائش',
+      'شتوي طفيلي',
+      'نبات طفيلي بلا كلوروفيل يتطفل على جذور الفول والطماطم وغيرهما، من أخطر الحشائش.',
+      'يتطفل على الفول البلدي والطماطم والباذنجان.',
+      '—',
+      'تُقلع شماريخه قبل بذرها وتُحرق خارج الحقل.',
+      'يضعف المحصول بشدة وقد يدمره.',
+      'دورة زراعية طويلة، تقاوي نظيفة، قلع الشماريخ قبل البذر وعدم تركها بالحقل.',
+      Icons.warning_amber_outlined),
+  PlantInfo(
+      'الحامول',
+      'حشائش',
+      'طفيلي متسلق',
+      'خيوط صفراء طفيلية تلتف على البرسيم والخضر وتمتص غذاءها.',
+      'يتطفل على البرسيم والطماطم والبصل.',
+      '—',
+      'يُزال مع الجزء المصاب من العائل ويُحرق.',
+      'ينتشر بسرعة ويضعف المحصول.',
+      'تقاوي نظيفة، عزل البقع المصابة وإزالتها مبكرًا وحرقها.',
+      Icons.warning_amber_outlined),
+  PlantInfo(
+      'الزربيح',
+      'حشائش',
+      'صيفي',
+      'حشيشة نجيلية صيفية في الذرة والخضر، تشبه الذرة صغيرة.',
+      'تظهر في الذرة والقطن والخضر.',
+      '—',
+      'تُعزق قبل تكوين البذور.',
+      'منافسة مبكرة شديدة.',
+      'عزيق مبكر وزراعة على خطوط لتسهيل العزيق.',
+      Icons.grass),
+  PlantInfo(
+      'أم اللبن (لبينة)',
+      'حشائش',
+      'شتوي/ربيعي',
+      'حشيشة عريضة الأوراق ذات عصارة لبنية في القمح والبرسيم والخضر.',
+      'تظهر في القمح والبرسيم والخضر الشتوية.',
+      '—',
+      'تُقلع قبل البذر.',
+      'منافسة وإعاقة للحصاد.',
+      'عزيق وقلع مبكر وتقاوي نظيفة.',
+      Icons.eco_outlined),
   // نباتات طبية وعطرية إضافية
-  PlantInfo('الخلة البلدي','أعشاب عطرية وطبية','شتوي','نبات طبي بذوره تستخدم في مستحضرات طبية، يشبه الشمر والجزر البري.','ري منتظم خفيف.','تسميد معتدل.','تُحصد الخيمات عند النضج.','البياض الدقيقي والمن.','بذور موثوقة المصدر وعدم الخلط بنباتات مشابهة.',Icons.local_florist),
-  PlantInfo('السنامكي','أعشاب عطرية وطبية','معمّر','نبات طبي صحراوي أوراقه وقرونه تستخدم ملينًا في المستحضرات، يلزم إشراف طبي.','ري قليل، يتحمل الجفاف.','لا يحتاج تسميدًا كثيرًا.','تُجمع الأوراق والقرون الناضجة.','أعفان عند زيادة الرطوبة.','شمس وتربة خفيفة وعدم الاستخدام الطبي دون مختص.',Icons.eco_outlined),
-  PlantInfo('العرقسوس','أعشاب عطرية وطبية','معمّر','نبات طبي جذوره حلوة تستخدم مشروبًا، يحتاج موسمًا طويلًا.','ري منتظم في التأسيس.','تسميد عضوي.','تُقلع الجذور بعد سنوات من النمو.','أعفان الجذور.','تربة عميقة وصرف جيد.',Icons.grass),
-  PlantInfo('البردقوش','أعشاب عطرية وطبية','معمّر قصير','عشب عطري قريب من الزعتر والأوريجانو.','ري خفيف منتظم.','تسميد عضوي معتدل.','يُقص قبل الإزهار.','أعفان عند زيادة الماء.','شمس وصرف جيد وقص متكرر.',Icons.local_florist),
-  PlantInfo('اللافندر (الخزامى)','أعشاب عطرية وطبية','معمّر','نبات عطري أزهاره بنفسجية لاستخلاص الزيت والزينة.','ري متباعد، حساس لزيادة الماء.','تسميد خفيف.','تُقطف السنابل عند بدء التفتح.','أعفان الجذور في التربة الثقيلة.','تربة خفيفة جيدة الصرف وشمس كاملة.',Icons.local_florist),
-
+  PlantInfo(
+      'الخلة البلدي',
+      'أعشاب عطرية وطبية',
+      'شتوي',
+      'نبات طبي بذوره تستخدم في مستحضرات طبية، يشبه الشمر والجزر البري.',
+      'ري منتظم خفيف.',
+      'تسميد معتدل.',
+      'تُحصد الخيمات عند النضج.',
+      'البياض الدقيقي والمن.',
+      'بذور موثوقة المصدر وعدم الخلط بنباتات مشابهة.',
+      Icons.local_florist),
+  PlantInfo(
+      'السنامكي',
+      'أعشاب عطرية وطبية',
+      'معمّر',
+      'نبات طبي صحراوي أوراقه وقرونه تستخدم ملينًا في المستحضرات، يلزم إشراف طبي.',
+      'ري قليل، يتحمل الجفاف.',
+      'لا يحتاج تسميدًا كثيرًا.',
+      'تُجمع الأوراق والقرون الناضجة.',
+      'أعفان عند زيادة الرطوبة.',
+      'شمس وتربة خفيفة وعدم الاستخدام الطبي دون مختص.',
+      Icons.eco_outlined),
+  PlantInfo(
+      'العرقسوس',
+      'أعشاب عطرية وطبية',
+      'معمّر',
+      'نبات طبي جذوره حلوة تستخدم مشروبًا، يحتاج موسمًا طويلًا.',
+      'ري منتظم في التأسيس.',
+      'تسميد عضوي.',
+      'تُقلع الجذور بعد سنوات من النمو.',
+      'أعفان الجذور.',
+      'تربة عميقة وصرف جيد.',
+      Icons.grass),
+  PlantInfo(
+      'البردقوش',
+      'أعشاب عطرية وطبية',
+      'معمّر قصير',
+      'عشب عطري قريب من الزعتر والأوريجانو.',
+      'ري خفيف منتظم.',
+      'تسميد عضوي معتدل.',
+      'يُقص قبل الإزهار.',
+      'أعفان عند زيادة الماء.',
+      'شمس وصرف جيد وقص متكرر.',
+      Icons.local_florist),
+  PlantInfo(
+      'اللافندر (الخزامى)',
+      'أعشاب عطرية وطبية',
+      'معمّر',
+      'نبات عطري أزهاره بنفسجية لاستخلاص الزيت والزينة.',
+      'ري متباعد، حساس لزيادة الماء.',
+      'تسميد خفيف.',
+      'تُقطف السنابل عند بدء التفتح.',
+      'أعفان الجذور في التربة الثقيلة.',
+      'تربة خفيفة جيدة الصرف وشمس كاملة.',
+      Icons.local_florist),
 ];
 
 Future<void> addHistoryEvent(
@@ -3573,8 +3764,7 @@ class _LibraryPageState extends State<LibraryPage> {
             icon: const Icon(Icons.copyright_outlined),
             tooltip: 'مصادر الصور وتراخيصها',
             onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(
-                  builder: (_) => const ImageCreditsPage()),
+              MaterialPageRoute<void>(builder: (_) => const ImageCreditsPage()),
             ),
           ),
         ],
@@ -3726,7 +3916,8 @@ class PlantDetailPage extends StatelessWidget {
                 child: ListView.separated(
                   scrollDirection: Axis.horizontal,
                   itemCount: imagesForPlant(plant.name).length - 1,
-                  separatorBuilder: (context, index) => const SizedBox(width: 10),
+                  separatorBuilder: (context, index) =>
+                      const SizedBox(width: 10),
                   itemBuilder: (context, i) {
                     final img = imagesForPlant(plant.name)[i + 1];
                     return SizedBox(
@@ -3737,9 +3928,7 @@ class PlantDetailPage extends StatelessWidget {
                           ClipRRect(
                             borderRadius: BorderRadius.circular(12),
                             child: Image.memory(img.bytes,
-                                height: 110,
-                                width: 150,
-                                fit: BoxFit.cover),
+                                height: 110, width: 150, fit: BoxFit.cover),
                           ),
                           const SizedBox(height: 4),
                           Text(img.condition,
@@ -3797,7 +3986,6 @@ class PlantDetailPage extends StatelessWidget {
     );
   }
 }
-
 
 class ImageCreditsPage extends StatelessWidget {
   const ImageCreditsPage({super.key});
@@ -3859,7 +4047,7 @@ class GeminiPlantScannerService {
                     ? 'image/heif'
                     : 'image/jpeg';
     const prompt =
-        'أنت خبير نباتات ومهندس زراعي يعرف نباتات مصر والمنطقة العربية. مهمتك الأولى التعرف على النبات نفسه من الصورة حتى لو كان سليمًا، وليس البحث عن مرض فقط. يشمل التعرف المحاصيل والخضر والفواكه ونباتات الزينة والأعشاب والنباتات الطبية وحشائش الحقول، ومن أي جزء ظاهر: النبات الكامل أو الجذور أو السيقان أو الأوراق أو الأزهار أو الثمار أو البذور. اذكر في growth_stage الجزء الظاهر في الصورة ومرحلة النمو، وفي notes نبّه صراحة إذا كان النبات يشبه نباتًا آخر أو حشيشة تشبه المحصول، ولا تؤكد الاسم عند الشبه. أعد JSON فقط دون أي شرح، بالمفاتيح التالية وبالعربية البسيطة: crop_name اسم النبات بالعربي، is_healthy قيمة منطقية true أو false، disease_name اسم المرض أو الآفة أو "لا توجد إصابة ظاهرة"، severity واحدة فقط من: لا توجد، منخفضة، متوسطة، عالية، confidence رقم من 0 إلى 100 يمثل ثقة التعرف، treatment_steps مصفوفة من 3 إلى 5 خطوات علاج آمنة ومبسطة دون جرعات مبيدات محددة، prevention_tip نصيحة وقاية واحدة واضحة، plant_type نوع النبات، growth_stage مرحلة النمو أو غير واضحة، care طريقة العناية العامة، notes ملحوظة قصيرة عند عدم وضوح الصورة. إذا لم تكن الصورة نباتًا فاجعل crop_name "ليست صورة نبات" وis_healthy false وseverity متوسطة واذكر السبب في notes. لا تخترع اسمًا مؤكدًا عند الشك؛ اذكر أقرب احتمال واخفض confidence.';
+        'أنت خبير نباتات ومهندس زراعي يعرف نباتات مصر والمنطقة العربية. مهمتك الأولى التعرف على النبات نفسه من الصورة حتى لو كان سليمًا، وليس البحث عن مرض فقط. يشمل التعرف المحاصيل والخضر والفواكه ونباتات الزينة والأعشاب والنباتات الطبية وحشائش الحقول، ومن أي جزء ظاهر: النبات الكامل أو الجذور أو السيقان أو الأوراق أو الأزهار أو الثمار أو البذور. اذكر في growth_stage الجزء الظاهر في الصورة ومرحلة النمو، وفي notes نبّه صراحة إذا كان النبات يشبه نباتًا آخر أو حشيشة تشبه المحصول، ولا تؤكد الاسم عند الشبه. أعد JSON فقط دون أي شرح، بالمفاتيح التالية وبالعربية البسيطة: crop_name اسم النبات بالعربي، is_healthy قيمة منطقية true أو false، disease_name اسم المرض أو الآفة أو "لا توجد إصابة ظاهرة"، severity واحدة فقط من: لا توجد، منخفضة، متوسطة، عالية، confidence رقم من 0 إلى 100 يمثل ثقة التعرف، treatment_steps مصفوفة من 3 خطوات بس، كل خطوة جملة قصيرة بالمصري السهل وفيها عمل واحد فقط، من غير إنجليزي ومن غير جرعات مبيدات محددة، prevention_tip نصيحة وقاية واحدة في جملة قصيرة بالمصري السهل، plant_type نوع النبات، growth_stage مرحلة النمو أو غير واضحة، care طريقة العناية في جملة أو جملتين بالمصري السهل، notes ملحوظة قصيرة عند عدم وضوح الصورة. إذا لم تكن الصورة نباتًا فاجعل crop_name "ليست صورة نبات" وis_healthy false وseverity متوسطة واذكر السبب في notes. لا تخترع اسمًا مؤكدًا عند الشك؛ اذكر أقرب احتمال واخفض confidence.';
     final text = await geminiGenerate({
       'contents': [
         {
@@ -4125,31 +4313,31 @@ class _PlantScannerScreenState extends State<PlantScannerScreen> {
   Future<void> _saveNoteOnly() async {
     final note = _noteController.text.trim();
     if (note.isEmpty) {
-      setState(() => speechMessage = 'اكتب ملاحظة أو سجلها بالميكروفون أولًا.');
+      setState(() => speechMessage = 'اكتب ملاحظة. أو سجلها بالميكروفون.');
       return;
     }
     await addHistoryEvent('farmer_note', 'ملاحظة مزارع', note);
     if (!mounted) return;
-    setState(() => speechMessage = 'حُفظت الملاحظة في سجل الأرض.');
+    setState(() => speechMessage = 'اتحفظت الملاحظة في سجل الأرض.');
   }
 
   String _speechErrorText(String code) {
     if (code.contains('permission')) {
-      return 'إذن الميكروفون مرفوض. فعّله من إعدادات التطبيق ثم حاول مرة أخرى، أو اكتب الملاحظة يدويًا.';
+      return 'اسمح لحصاد يستخدم الميكروفون. فعّله من إعدادات التطبيق. أو اكتب الملاحظة بإيدك.';
     }
     if (code.contains('language')) {
-      return 'اللغة العربية المصرية غير متاحة على هذا الهاتف. نزّل حزمة العربية من إعدادات التعرف على الصوت أو اكتب الملاحظة يدويًا.';
+      return 'العربي مش موجود في خدمة الصوت. نزّله من إعدادات الموبايل. أو اكتب الملاحظة بإيدك.';
     }
     if (code.contains('network')) {
-      return 'خدمة التعرف على الصوت تحتاج إنترنت على هذا الهاتف. تأكد من الشبكة أو اكتب الملاحظة يدويًا.';
+      return 'خدمة الصوت محتاجة نت على الموبايل ده. شوف الشبكة. أو اكتب الملاحظة بإيدك.';
     }
     if (code.contains('no_match') || code.contains('speech_timeout')) {
-      return 'لم أسمع كلامًا واضحًا. قرّب الهاتف وتكلم باللهجة المصرية ثم حاول مرة أخرى.';
+      return 'ما سمعتش كلام واضح. قرّب الموبايل منك. واتكلم بالمصري تاني.';
     }
     if (code.contains('busy')) {
-      return 'خدمة الصوت مشغولة الآن. انتظر قليلًا ثم حاول مرة أخرى.';
+      return 'خدمة الصوت مشغولة دلوقتي. استنى شوية. وجرّب تاني.';
     }
-    return 'تعذر تشغيل التعرف على الصوت على هذا الهاتف. يمكنك كتابة الملاحظة يدويًا.';
+    return 'الصوت مش شغال على الموبايل ده. اكتب الملاحظة بإيدك.';
   }
 
   Future<void> _toggleSpeech() async {
@@ -4180,7 +4368,7 @@ class _PlantScannerScreenState extends State<PlantScannerScreen> {
       if (!speechReady) {
         if (mounted) {
           setState(() => speechMessage =
-              'خدمة التعرف على الصوت غير متاحة أو إذن الميكروفون مرفوض. يمكنك كتابة الملاحظة يدويًا.');
+              'الصوت مش متاح. أو إذن الميكروفون مقفول. اكتب الملاحظة بإيدك.');
         }
         return;
       }
@@ -4198,7 +4386,7 @@ class _PlantScannerScreenState extends State<PlantScannerScreen> {
       if (chosen == null) {
         if (mounted) {
           setState(() => speechMessage =
-              'اللغة العربية غير مثبتة لخدمة الصوت على هذا الهاتف. نزّلها من إعدادات التعرف على الصوت أو اكتب الملاحظة يدويًا.');
+              'العربي مش موجود في خدمة الصوت. نزّله من إعدادات الموبايل. أو اكتب الملاحظة بإيدك.');
         }
         return;
       }
@@ -4207,8 +4395,8 @@ class _PlantScannerScreenState extends State<PlantScannerScreen> {
       setState(() {
         listening = true;
         speechMessage = chosen!.replaceAll('-', '_').toLowerCase() == 'ar_eg'
-            ? 'بسمعك باللهجة المصرية... اتكلم، واضغط الميكروفون للإيقاف.'
-            : 'العربية المصرية غير متاحة، فاستخدمت أقرب عربية متاحة على الهاتف.';
+            ? 'بسمعك بالمصري. اتكلم براحتك. ودوس الميكروفون لما تخلص.'
+            : 'المصري مش متاح. بسمعك بأقرب عربي موجود.';
       });
       await _speech.listen(
         onResult: (recognition) {
@@ -4239,7 +4427,7 @@ class _PlantScannerScreenState extends State<PlantScannerScreen> {
       setState(() {
         listening = false;
         speechMessage =
-            'تعذر تشغيل الميكروفون. راجع الإذن وخدمة التعرف على الصوت، أو اكتب الملاحظة يدويًا.';
+            'الميكروفون مش شغال. شوف الإذن وخدمة الصوت. أو اكتب الملاحظة بإيدك.';
       });
     }
   }
@@ -4397,7 +4585,7 @@ class _PlantScannerScreenState extends State<PlantScannerScreen> {
                     ),
                     const SizedBox(height: 6),
                     const Text(
-                      'اكتب ملاحظة أو اضغط الميكروفون العائم وتكلم باللهجة المصرية.',
+                      'اكتب ملاحظة. أو دوس الميكروفون واتكلم بالمصري.',
                       style:
                           TextStyle(color: muted, fontWeight: FontWeight.w700),
                     ),
@@ -5003,7 +5191,7 @@ class _AdvisorState extends State<AdvisorPage> {
     {
       'role': 'advisor',
       'text':
-          'أهلًا بيك يا باشمهندس في طبيب الحقل الصوتي. دوس على الميكروفون وقولي إيه اللي شايفه في الزرع، وأنا هرد عليك بالصوت وأسألك لو محتاج تفاصيل أو صورة.',
+          'أهلًا بيك في حصاد. دوس على الميكروفون. قولّي شايف إيه في الزرع. وأنا هرد عليك بكلام بسيط.',
     },
   ];
 
@@ -5021,22 +5209,22 @@ class _AdvisorState extends State<AdvisorPage> {
     super.dispose();
   }
 
-  Future<void> _speak(String text) async {
-    if (!voiceMode) return;
+  Future<void> _speak(String text, {bool force = false}) async {
+    if (!voiceMode && !force) return;
     try {
       if (mounted) setState(() => speaking = true);
-      final clean = text.replaceAll(RegExp(r'[*#>`]'), '');
+      final clean = simpleSpokenArabic(text);
       final ok = await _ttsChannel.invokeMethod<bool>('speak', {
         'text': clean,
       });
       if (ok != true && mounted) {
         setState(() => voiceMessage =
-            'النطق الصوتي مش شغال على الموبايل ده، فالرد مكتوب قدامك. فعّل صوت عربي من إعدادات تحويل النص إلى كلام لو حابب.');
+            'الصوت مش شغال على الموبايل ده. الرد مكتوب قدامك. فعّل الصوت العربي من إعدادات الموبايل.');
       }
     } catch (_) {
       if (mounted) {
-        setState(() => voiceMessage =
-            'النطق الصوتي مش متاح دلوقتي، فالرد مكتوب قدامك كنص.');
+        setState(
+            () => voiceMessage = 'الصوت مش متاح دلوقتي. الرد مكتوب قدامك.');
       }
     } finally {
       if (mounted) setState(() => speaking = false);
@@ -5059,7 +5247,7 @@ class _AdvisorState extends State<AdvisorPage> {
             setState(() {
               listening = false;
               voiceMessage =
-                  'الميكروفون ما سمعش كلام واضح. قرّب الموبايل واتكلم تاني، أو اكتب سؤالك تحت.';
+                  'ما سمعتش كلام واضح. قرّب الموبايل منك. واتكلم تاني. أو اكتب سؤالك تحت.';
             });
           }
         },
@@ -5075,31 +5263,49 @@ class _AdvisorState extends State<AdvisorPage> {
     if (!ready) {
       if (mounted) {
         setState(() => voiceMessage =
-            'حصاد محتاج إذن الميكروفون عشان يسمعك. وافق على الإذن لما يظهر، ولو رفضته قبل كده فعّله من إعدادات التطبيق. وتقدر تكتب سؤالك تحت في أي وقت.');
+            'اسمح لحصاد يستخدم الميكروفون. لو رفضت قبل كده، فعّله من إعدادات التطبيق. أو اكتب سؤالك تحت.');
       }
       return;
     }
     String? localeId;
     try {
-      final locales = await _speech.locales();
-      for (final want in ['ar_EG', 'ar-EG', 'ar']) {
-        for (final l in locales) {
-          if (l.localeId.replaceAll('-', '_').toLowerCase() ==
-              want.toLowerCase()) {
-            localeId = l.localeId;
-            break;
-          }
+      final locales = await _speech.locales().timeout(
+            const Duration(seconds: 8),
+          );
+      String normalize(String id) => id.replaceAll('-', '_').toLowerCase();
+      for (final l in locales) {
+        if (normalize(l.localeId).startsWith('ar_eg')) {
+          localeId = l.localeId;
+          break;
         }
-        if (localeId != null) break;
       }
+      localeId ??= locales
+          .where((l) => normalize(l.localeId).startsWith('ar'))
+          .map((l) => l.localeId)
+          .firstOrNull;
     } catch (_) {}
-    setState(() => listening = true);
+    if (localeId == null) {
+      if (mounted) {
+        setState(() => voiceMessage =
+            'العربي مش موجود في خدمة الصوت على الموبايل ده. نزّل اللغة العربية من إعدادات الصوت. أو اكتب سؤالك تحت.');
+      }
+      return;
+    }
+    setState(() {
+      listening = true;
+      voiceMessage =
+          localeId!.replaceAll('-', '_').toLowerCase().startsWith('ar_eg')
+              ? 'بسمعك بالمصري. اتكلم براحتك.'
+              : 'المصري مش متاح. بسمعك بأقرب عربي موجود.';
+    });
     await _speech.listen(
       listenOptions: stt.SpeechListenOptions(
         localeId: localeId,
         listenMode: stt.ListenMode.dictation,
         partialResults: true,
         cancelOnError: true,
+        listenFor: const Duration(seconds: 60),
+        pauseFor: const Duration(seconds: 8),
       ),
       onResult: (result) {
         final words = result.recognizedWords.trim();
@@ -5161,7 +5367,7 @@ class _AdvisorState extends State<AdvisorPage> {
           ...messages,
           {
             'role': 'advisor',
-            'text': 'مفتاح Gemini غير مضبوط في هذه النسخة بعد.',
+            'text': 'خدمة الرد مش جاهزة في النسخة دي. جرّب نسخة أحدث.'
           },
         ];
         loading = false;
@@ -5175,7 +5381,7 @@ class _AdvisorState extends State<AdvisorPage> {
           'parts': [
             {
               'text':
-                  'أنت طبيب حقل مصري بتكلم مزارع بالعامية المصرية البسيطة زي ما الناس بتتكلم في الغيط. رد قصير وواضح ينفع يتسمع صوت: ابدأ بالخلاصة، وبعدين خطوات عملية مرقمة قصيرة. لو المعلومة ناقصة للتشخيص اسأل سؤال متابعة واحد محدد (إمتى بدأت؟ على ورق قديم ولا جديد؟ رويت إمتى؟) بدل ما تجزم. ولو الصورة هتحسم التشخيص اطلب منه صراحة يصوّر الجزء المصاب من قريب وظهر الورقة. من غير جرعات مبيدات محددة، ونبّه لمراجعة مهندس زراعي عند الخطر أو الشك. ما تستخدمش فصحى تقيلة ولا مصطلحات إنجليزية.',
+                  'أنت طبيب حقل مصري. بتكلم مزارع بسيط في الغيط. رد بالمصري السهل جدًا. استخدم كلمات المزارع يعرفها. ممنوع الإنجليزي. ممنوع الفصحى الصعبة. ممنوع العناوين والجداول. الرد كله من جملتين لأربع جمل قصيرة. كل جملة فيها فكرة واحدة أو خطوة واحدة. كل جملة لا تزيد عن اثنتي عشرة كلمة. ابدأ بأهم حاجة يعملها. لو محتاج خطوات، قول ثلاث خطوات بالكتير. لو المعلومة ناقصة، اسأل سؤال واحد بس. لو الصورة هتوضح المشكلة، اطلب صورة قريبة للجزء التعبان. واطلب صورة لضهر الورقة كمان. لو فيه اسم مرض صعب، قوله مرة واحدة. وبعده اشرح شكله بكلمات سهلة. ما تقولش جرعة مبيد محددة. لو الخطر كبير أو أنت مش متأكد، قول له يراجع مهندس زراعي قريب منه.',
             },
           ],
         },
@@ -5200,12 +5406,15 @@ class _AdvisorState extends State<AdvisorPage> {
       });
       await _speak(answer);
       await addHistoryEvent('advisor', 'سؤال لطبيب الحقل الصوتي', text);
-    } on GeminiException catch (e) {
+    } on GeminiException catch (_) {
       if (mounted) {
         setState(() {
           messages = [
             ...messages,
-            {'role': 'advisor', 'text': e.message}
+            {
+              'role': 'advisor',
+              'text': 'الخدمة مشغولة دلوقتي. استنى شوية. وجرّب تاني.'
+            }
           ];
         });
       }
@@ -5216,8 +5425,7 @@ class _AdvisorState extends State<AdvisorPage> {
             ...messages,
             {
               'role': 'advisor',
-              'text':
-                  'تعذر الاتصال بالمستشار الآن. تأكد من الإنترنت وحاول مرة أخرى.'
+              'text': 'النت مش واصل. شوف الشبكة. وجرّب تاني.'
             },
           ];
         });
@@ -5262,7 +5470,7 @@ class _AdvisorState extends State<AdvisorPage> {
                               fontSize: 21, fontWeight: FontWeight.w900),
                         ),
                         Text(
-                          'اتكلم بالعامية واسمع الرد صوت، أو اكتب لو حابب',
+                          'اتكلم بالمصري. واسمع الرد بكلام بسيط.',
                           style: TextStyle(color: muted),
                         ),
                       ],
@@ -5285,9 +5493,8 @@ class _AdvisorState extends State<AdvisorPage> {
                     padding: const EdgeInsets.symmetric(vertical: 14),
                   ),
                   icon: Icon(listening ? Icons.stop : Icons.mic),
-                  label: Text(listening
-                      ? 'بسمعك... دوس للإيقاف'
-                      : 'دوس واتكلم'),
+                  label:
+                      Text(listening ? 'بسمعك... دوس للإيقاف' : 'دوس واتكلم'),
                 ),
               ),
               const SizedBox(width: 8),
@@ -5333,9 +5540,9 @@ class _AdvisorState extends State<AdvisorPage> {
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
             children: [
               for (final preset in [
-                'متى أروي بنجر السكر؟',
-                'علامات نقص النيتروجين؟',
-                'كيف أحمي الطماطم من الندوة؟',
+                'أروي بنجر السكر إمتى؟',
+                'أعرف نقص النيتروجين إزاي؟',
+                'أحمي الطماطم من الندوة إزاي؟',
               ])
                 Padding(
                   padding: const EdgeInsets.only(left: 8),
@@ -5391,12 +5598,16 @@ class _AdvisorState extends State<AdvisorPage> {
                         ),
                       ),
                       if (!farmer)
-                        IconButton(
-                          tooltip: 'اسمع الرد',
-                          visualDensity: VisualDensity.compact,
-                          onPressed: () => _speak(message['text'] ?? ''),
-                          icon: const Icon(Icons.volume_up_outlined,
-                              size: 20, color: green),
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: TextButton.icon(
+                            onPressed: () => _speak(
+                              message['text'] ?? '',
+                              force: true,
+                            ),
+                            icon: const Icon(Icons.replay, size: 20),
+                            label: const Text('اسمع تاني'),
+                          ),
                         ),
                     ],
                   ),
@@ -5989,8 +6200,7 @@ class AnonymousPestReport {
       disease: disease,
       severity: json['severity']?.toString() ?? 'متوسطة',
       center: center,
-      date: DateTime.tryParse(json['date']?.toString() ?? '') ??
-          DateTime.now(),
+      date: DateTime.tryParse(json['date']?.toString() ?? '') ?? DateTime.now(),
     );
   }
 }
@@ -6056,8 +6266,7 @@ Future<void> maybeRecordAnonymousPestReport(
                 for (final c in minyaCenters)
                   DropdownMenuItem(value: c, child: Text(c)),
               ],
-              onChanged: (value) =>
-                  setLocal(() => center = value ?? center),
+              onChanged: (value) => setLocal(() => center = value ?? center),
             ),
           ],
         ),
@@ -6154,8 +6363,9 @@ class _PestMapPageState extends State<PestMapPage> {
     for (final r in recent) {
       byCenter[r.center] = (byCenter[r.center] ?? 0) + 1;
     }
-    final maxCount =
-        byCenter.values.isEmpty ? 1 : byCenter.values.reduce((a, b) => a > b ? a : b);
+    final maxCount = byCenter.values.isEmpty
+        ? 1
+        : byCenter.values.reduce((a, b) => a > b ? a : b);
     return Scaffold(
       appBar: AppBar(title: const Text('خريطة آفات المنطقة')),
       body: loading
@@ -6238,8 +6448,7 @@ class _PestMapPageState extends State<PestMapPage> {
                                     fontWeight: center == myCenter
                                         ? FontWeight.w900
                                         : FontWeight.w700)),
-                            trailing: Text(
-                                '${byCenter[center] ?? 0} بلاغ'),
+                            trailing: Text('${byCenter[center] ?? 0} بلاغ'),
                           ),
                       ],
                     ),
@@ -6260,8 +6469,7 @@ class _PestMapPageState extends State<PestMapPage> {
                         child: Row(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            const Icon(Icons.warning_amber,
-                                color: Colors.red),
+                            const Icon(Icons.warning_amber, color: Colors.red),
                             const SizedBox(width: 10),
                             Expanded(
                                 child: Text(warning,
@@ -6284,8 +6492,7 @@ class _PestMapPageState extends State<PestMapPage> {
                           r.severity == 'عالية'
                               ? Icons.error_outline
                               : Icons.bug_report_outlined,
-                          color:
-                              r.severity == 'عالية' ? Colors.red : green,
+                          color: r.severity == 'عالية' ? Colors.red : green,
                         ),
                         title: Text('${r.disease} — ${r.crop}'),
                         subtitle: Text(
