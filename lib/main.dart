@@ -10,6 +10,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
 
+import 'app_icons.dart';
 import 'plant_images.dart';
 
 const green = Color(0xFF1B5E20);
@@ -2096,8 +2097,8 @@ class _WeatherCard extends StatelessWidget {
             children: [
               ClipRRect(
                 borderRadius: BorderRadius.circular(16),
-                child: Image.asset(
-                  'assets/icons/weather.png',
+                child: Image.memory(
+                  appIcons['assets/icons/weather.png']!,
                   width: 64,
                   height: 64,
                   fit: BoxFit.cover,
@@ -2285,7 +2286,7 @@ class _HomeFeatureCard extends StatelessWidget {
             children: [
               ClipRRect(
                 borderRadius: BorderRadius.circular(16),
-                child: Image.asset(asset,
+                child: Image.memory(appIcons[asset]!,
                     width: 72, height: 72, fit: BoxFit.cover),
               ),
               const Spacer(),
@@ -2336,8 +2337,8 @@ class MarketPricesPage extends StatelessWidget {
                 children: [
                   ClipRRect(
                     borderRadius: BorderRadius.circular(16),
-                    child: Image.asset(
-                      'assets/icons/prices.png',
+                    child: Image.memory(
+                      appIcons['assets/icons/prices.png']!,
                       width: 76,
                       height: 76,
                       fit: BoxFit.cover,
@@ -4289,8 +4290,8 @@ class _PlantScannerScreenState extends State<PlantScannerScreen> {
                         children: [
                           ClipRRect(
                             borderRadius: BorderRadius.circular(16),
-                            child: Image.asset(
-                              'assets/icons/scan.png',
+                            child: Image.memory(
+                              appIcons['assets/icons/scan.png']!,
                               width: 88,
                               height: 88,
                               fit: BoxFit.cover,
