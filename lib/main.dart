@@ -5026,7 +5026,7 @@ class _AdvisorState extends State<AdvisorPage> {
     try {
       await _tts.stop();
       // Egyptian Arabic first, then any Arabic voice on the device.
-      var ok = await _tts.isLanguageAvailable('ar-EG');
+      final ok = await _tts.isLanguageAvailable('ar-EG');
       await _tts.setLanguage(ok == true ? 'ar-EG' : 'ar');
       await _tts.setSpeechRate(0.48);
       await _tts.setPitch(1.0);
@@ -6045,6 +6045,7 @@ Future<void> maybeRecordAnonymousPestReport(
   if (healthy || disease.isEmpty || disease.contains('لا توجد')) return;
   if (!context.mounted) return;
   final prefs = await SharedPreferences.getInstance();
+  if (!context.mounted) return;
   var center = prefs.getString('pest_center') ?? 'ملوي';
   final agreed = await showDialog<bool>(
     context: context,
