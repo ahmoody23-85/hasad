@@ -5,7 +5,6 @@ import 'dart:io';
 import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -307,7 +306,8 @@ class HasadApp extends StatelessWidget {
         GlobalCupertinoLocalizations.delegate,
       ],
       theme: base.copyWith(
-        textTheme: GoogleFonts.cairoTextTheme(base.textTheme).apply(
+        // خط النظام العربي في أندرويد؛ لا جلب خطوط من الشبكة عند التشغيل.
+        textTheme: base.textTheme.apply(
           bodyColor: ink,
           displayColor: ink,
         ),
@@ -333,8 +333,19 @@ class HasadApp extends StatelessWidget {
             borderSide: const BorderSide(color: green, width: 1.6),
           ),
         ),
+        cardTheme: CardTheme(
+          elevation: 7,
+          shadowColor: const Color(0x590D3B16),
+          surfaceTintColor: Colors.white,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
+            side: const BorderSide(color: Color(0xFFE3D9B8)),
+          ),
+        ),
         chipTheme: ChipThemeData(
-          labelStyle: GoogleFonts.cairo(
+          elevation: 4,
+          shadowColor: const Color(0x400D3B16),
+          labelStyle: const TextStyle(
             fontSize: 13.5,
             fontWeight: FontWeight.w800,
             color: ink,
@@ -2360,7 +2371,7 @@ class _ShellState extends State<Shell> {
               onPressed: () => goTo(2),
               backgroundColor: warmGold,
               foregroundColor: deepGreen,
-              elevation: 6,
+              elevation: 14,
               shape: const CircleBorder(
                   side: BorderSide(color: deepGreen, width: 4)),
               child: const Icon(Icons.camera_alt, size: 27),
@@ -3442,6 +3453,60 @@ class _WeatherMetric extends StatelessWidget {
   }
 }
 
+
+/// بطاقة ثلاثية الأبعاد خفيفة: طبقة خلفية مزاحة + ظل عميق + ميلان بسيط
+/// عند اللمس، من غير صور أو حركات ثقيلة تبطئ التطبيق.
+class _Pressable3D extends StatefulWidget {
+  final Widget child;
+  final VoidCallback onTap;
+  final double radius;
+  const _Pressable3D(
+      {required this.child, required this.onTap, this.radius = 20});
+  @override
+  State<_Pressable3D> createState() => _Pressable3DState();
+}
+
+class _Pressable3DState extends State<_Pressable3D> {
+  bool _down = false;
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTapDown: (_) => setState(() => _down = true),
+      onTapCancel: () => setState(() => _down = false),
+      onTapUp: (_) => setState(() => _down = false),
+      onTap: widget.onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 140),
+        curve: Curves.easeOut,
+        transform: Matrix4.identity()
+          ..setEntry(3, 2, 0.0012)
+          ..rotateX(_down ? 0.045 : 0)
+          ..scale(_down ? 0.975 : 1.0),
+        transformAlignment: Alignment.center,
+        child: widget.child,
+      ),
+    );
+  }
+}
+
+BoxDecoration _raised3D({
+  Color color = Colors.white,
+  double radius = 20,
+  Gradient? gradient,
+}) {
+  return BoxDecoration(
+    color: gradient == null ? color : null,
+    gradient: gradient,
+    borderRadius: BorderRadius.circular(radius),
+    border: Border.all(color: warmGold.withOpacity(.65), width: 1.2),
+    boxShadow: const [
+      BoxShadow(color: Color(0x66000000), blurRadius: 18, offset: Offset(0, 10)),
+      BoxShadow(color: Color(0x33D4AF37), blurRadius: 6, offset: Offset(0, 3)),
+      BoxShadow(color: Color(0x99FFFFFF), blurRadius: 2, offset: Offset(0, -1)),
+    ],
+  );
+}
+
 class _HomeFeatureCard extends StatelessWidget {
   final String asset;
   final String title;
@@ -3457,59 +3522,90 @@ class _HomeFeatureCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: Colors.white.withOpacity(.96),
-      borderRadius: BorderRadius.circular(18),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(18),
-        child: Container(
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: warmGold.withOpacity(.55)),
-            boxShadow: const [
-              BoxShadow(
-                color: Color(0x12000000),
-                blurRadius: 12,
-                offset: Offset(0, 4),
-              ),
-            ],
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              ClipRRect(
-                borderRadius: BorderRadius.circular(16),
-                child: Image.memory(appIcons[asset]!,
-                    width: 54, height: 54, fit: BoxFit.cover),
-              ),
-              const Spacer(),
-              Text(
-                title,
-                maxLines: 2,
-                softWrap: true,
-                style: const TextStyle(
-                  fontSize: 17,
-                  height: 1.25,
-                  fontWeight: FontWeight.w900,
+    return _Pressable3D(
+      onTap: onTap,
+      child: Stack(
+        children: [
+          // طبقة خلفية مزاحة تعطي عمقًا واضحًا تحت البطاقة
+          Positioned.fill(
+            top: 7,
+            left: 5,
+            right: -5,
+            bottom: -7,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [warmGold, green],
                 ),
+                borderRadius: BorderRadius.circular(22),
               ),
-              const SizedBox(height: 4),
-              Text(
-                subtitle,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: muted,
-                  fontSize: 12.5,
-                  height: 1.4,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ],
+            ),
           ),
-        ),
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: _raised3D(
+              radius: 22,
+              gradient: const LinearGradient(
+                begin: Alignment.topRight,
+                end: Alignment.bottomLeft,
+                colors: [Colors.white, Color(0xFFF1F7EC)],
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(5),
+                  decoration: BoxDecoration(
+                    gradient: const LinearGradient(
+                      begin: Alignment.topRight,
+                      end: Alignment.bottomLeft,
+                      colors: [Color(0xFFFFF3C4), Color(0xFFEAF5EA)],
+                    ),
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(color: warmGold.withOpacity(.7)),
+                    boxShadow: const [
+                      BoxShadow(
+                          color: Color(0x55000000),
+                          blurRadius: 10,
+                          offset: Offset(0, 6)),
+                    ],
+                  ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(14),
+                    child: Image.memory(appIcons[asset]!,
+                        width: 54, height: 54, fit: BoxFit.cover),
+                  ),
+                ),
+                const Spacer(),
+                Text(
+                  title,
+                  maxLines: 2,
+                  softWrap: true,
+                  style: const TextStyle(
+                    fontSize: 17,
+                    height: 1.25,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  subtitle,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: muted,
+                    fontSize: 12.5,
+                    height: 1.4,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -3746,7 +3842,8 @@ class _CropCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return InkWell(
+    return _Pressable3D(
+      radius: 18,
       onTap: () => Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (_) => DetailPage(
@@ -3758,13 +3855,16 @@ class _CropCard extends StatelessWidget {
           ),
         ),
       ),
-      borderRadius: BorderRadius.circular(16),
       child: Container(
         width: 142,
         padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          gradient: LinearGradient(colors: crop.colors),
-          borderRadius: BorderRadius.circular(16),
+        decoration: _raised3D(
+          radius: 18,
+          gradient: LinearGradient(
+            begin: Alignment.topRight,
+            end: Alignment.bottomLeft,
+            colors: crop.colors,
+          ),
         ),
         child: Stack(
           children: [
@@ -3829,7 +3929,8 @@ class _DiseaseCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return InkWell(
+    return _Pressable3D(
+      radius: 18,
       onTap: () => Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (_) => DetailPage(
@@ -3842,16 +3943,19 @@ class _DiseaseCard extends StatelessWidget {
           ),
         ),
       ),
-      borderRadius: BorderRadius.circular(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Expanded(
             child: Container(
               width: double.infinity,
-              decoration: BoxDecoration(
-                gradient: LinearGradient(colors: disease.colors),
-                borderRadius: BorderRadius.circular(16),
+              decoration: _raised3D(
+                radius: 18,
+                gradient: LinearGradient(
+                  begin: Alignment.topRight,
+                  end: Alignment.bottomLeft,
+                  colors: disease.colors,
+                ),
               ),
               child: Stack(
                 children: [
@@ -3903,9 +4007,24 @@ class _SuggestionCard extends StatelessWidget {
         onTap: onTap,
         contentPadding:
             const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-        leading: CircleAvatar(
-          radius: 24,
-          backgroundColor: const Color(0xFFEAF5EA),
+        leading: Container(
+          width: 50,
+          height: 50,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            gradient: const LinearGradient(
+              begin: Alignment.topRight,
+              end: Alignment.bottomLeft,
+              colors: [Color(0xFFFFF3C4), Color(0xFFDCEEDC)],
+            ),
+            border: Border.all(color: warmGold.withOpacity(.75)),
+            boxShadow: const [
+              BoxShadow(
+                  color: Color(0x55000000),
+                  blurRadius: 9,
+                  offset: Offset(0, 5)),
+            ],
+          ),
           child: Icon(icon, color: green, size: 24),
         ),
         title: Text(title,
@@ -5338,7 +5457,7 @@ class ImageCreditsPage extends StatelessWidget {
           const SectionTitle(
             'صور مكتبة النباتات',
             subtitle:
-                'كل الصور من Wikimedia Commons بتراخيص مفتوحة، ومذكور تحت كل صورة مؤلفها وترخيصها كما هو موثق في مصدرها. الصور مضغوطة الحجم داخل التطبيق دون تغيير محتواها.',
+                'كل الصور من Wikimedia Commons بتراخيص مفتوحة، ومذكور تحت كل صورة مؤلفها وترخيصها ورابط صفحة مصدرها كما هو موثق فيها. التعديل الوحيد على الصور هو تصغير أبعادها وضغطها داخل التطبيق دون تغيير محتواها. صور CC BY-SA تبقى خاضعة لترخيصها الأصلي.',
           ),
           const SizedBox(height: 12),
           for (final img in plantImages) ...[
@@ -5351,8 +5470,8 @@ class ImageCreditsPage extends StatelessWidget {
                 ),
                 title: Text('${img.plant} — ${img.condition}',
                     style: const TextStyle(fontWeight: FontWeight.w800)),
-                subtitle: Text(
-                    'المؤلف: ${img.author}\nالمصدر: ${img.source} • الترخيص: ${img.license}'),
+                subtitle: SelectableText(
+                    'المؤلف: ${img.author}\nالمصدر: ${img.source} • الترخيص: ${img.license}\nصفحة المصدر: ${img.sourcePage}'),
                 isThreeLine: true,
               ),
             ),
