@@ -200,7 +200,8 @@ class _CropListingPageState extends State<CropListingPage> {
   }
 
   Future<void> _delete(CropListing listing) async {
-    setState(() => _listings = _listings.where((l) => l.id != listing.id).toList());
+    setState(
+        () => _listings = _listings.where((l) => l.id != listing.id).toList());
     await _save();
   }
 
@@ -219,7 +220,8 @@ class _CropListingPageState extends State<CropListingPage> {
                     padding: EdgeInsets.all(16),
                     child: Text(
                       'دي بذرة البورصة الزراعية: عرضك بيتحفظ على جهازك دلوقتي، ولما تتفعل الحسابات والخادم المشترك هيظهر للمشترين والمصانع وشركات التصدير. لحد وقتها محدش بيشوفه غيرك.',
-                      style: TextStyle(height: 1.65, fontWeight: FontWeight.w700),
+                      style:
+                          TextStyle(height: 1.65, fontWeight: FontWeight.w700),
                     ),
                   ),
                 ),
@@ -249,6 +251,7 @@ class _CropListingPageState extends State<CropListingPage> {
                     Expanded(
                       child: DropdownButtonFormField<String>(
                         value: _unit,
+                        isExpanded: true,
                         decoration: const InputDecoration(
                           labelText: 'الوحدة',
                           border: OutlineInputBorder(),
@@ -257,8 +260,7 @@ class _CropListingPageState extends State<CropListingPage> {
                             .map((u) =>
                                 DropdownMenuItem(value: u, child: Text(u)))
                             .toList(),
-                        onChanged: (v) =>
-                            setState(() => _unit = v ?? _unit),
+                        onChanged: (v) => setState(() => _unit = v ?? _unit),
                       ),
                     ),
                   ],
@@ -266,6 +268,7 @@ class _CropListingPageState extends State<CropListingPage> {
                 const SizedBox(height: 10),
                 DropdownButtonFormField<String>(
                   value: _centre,
+                  isExpanded: true,
                   decoration: const InputDecoration(
                     labelText: 'المركز',
                     border: OutlineInputBorder(),

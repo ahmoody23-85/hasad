@@ -1,5 +1,12 @@
 package com.hasad.app
 
+import android.Manifest
+import android.app.AlarmManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.speech.tts.TextToSpeech
 import android.speech.tts.Voice
 import io.flutter.embedding.android.FlutterActivity
@@ -254,6 +261,102 @@ class MainActivity : FlutterActivity() {
                 }
             }
     }
+
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "hasad/notifications")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "requestPermission" -> {
+                        if (Build.VERSION.SDK_INT >= 33 &&
+                            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+                            PackageManager.PERMISSION_GRANTED
+                        ) {
+                            requestPermissions(
+                                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                                4101
+                            )
+                            result.success(false)
+                        } else {
+                            result.success(true)
+                        }
+                    }
+                    "schedule" -> {
+                        val id = call.argument<Int>("id") ?: 1
+                        val title = call.argument<String>("title") ?: "حصاد"
+                        val body = call.argument<String>("body") ?: "عندك مهمة زراعية."
+                        val at = call.argument<Long>("epochMillis") ?: 0L
+                        if (at <= System.currentTimeMillis()) {
+                            result.success(false)
+                        } else {
+                            val intent = Intent(this, NotificationReceiver::class.java).apply {
+                                putExtra("id", id)
+                                putExtra("title", title)
+                                putExtra("body", body)
+                            }
+                            val pending = PendingIntent.getBroadcast(
+                                this,
+                                id,
+                                intent,
+                                PendingIntent.FLAG_UPDATE_CURRENT or
+                                    PendingIntent.FLAG_IMMUTABLE
+                            )
+                            val alarm =
+                                getSystemService(Context.ALARM_SERVICE) as AlarmManager
+                            try {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                    alarm.setAndAllowWhileIdle(
+                                        AlarmManager.RTC_WAKEUP,
+                                        at,
+                                        pending
+                                    )
+                                } else {
+                                    alarm.set(AlarmManager.RTC_WAKEUP, at, pending)
+                                }
+                                result.success(true)
+                            } catch (_: SecurityException) {
+                                // Exact alarms can be denied on newer Android;
+                                // fall back to an inexact window.
+                                try {
+                                    alarm.setWindow(
+                                        AlarmManager.RTC_WAKEUP,
+                                        at,
+                                        15 * 60 * 1000L,
+                                        pending
+                                    )
+                                    result.success(true)
+                                } catch (_: Exception) {
+                                    result.success(false)
+                                }
+                            }
+                        }
+                    }
+                    "cancel" -> {
+                        val id = call.argument<Int>("id") ?: 1
+                        val intent = Intent(this, NotificationReceiver::class.java)
+                        val pending = PendingIntent.getBroadcast(
+                            this,
+                            id,
+                            intent,
+                            PendingIntent.FLAG_UPDATE_CURRENT or
+                                PendingIntent.FLAG_IMMUTABLE
+                        )
+                        val alarm =
+                            getSystemService(Context.ALARM_SERVICE) as AlarmManager
+                        alarm.cancel(pending)
+                        result.success(true)
+                    }
+                    "showNow" -> {
+                        NotificationReceiver.show(
+                            this,
+                            call.argument<Int>("id") ?: 1,
+                            call.argument<String>("title") ?: "حصاد",
+                            call.argument<String>("body") ?: "عندك تنبيه زراعي."
+                        )
+                        result.success(true)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
 
     override fun onDestroy() {
         tts?.stop()

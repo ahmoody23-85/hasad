@@ -70,6 +70,54 @@ void main() {
     );
   });
 
+  for (final size in [
+    const Size(320, 640),
+    const Size(360, 800),
+    const Size(390, 844),
+    const Size(430, 932),
+  ]) {
+    for (final textScale in [1.0, 1.3, 1.6]) {
+      testWidgets(
+          'home layout fits ${size.width}x${size.height} at text $textScale',
+          (tester) async {
+        await pumpApp(tester, size: size, textScale: textScale);
+
+        final weatherTitle = find.textContaining('طقس اليوم');
+        expect(weatherTitle, findsOneWidget);
+        expect(
+          tester.getTopLeft(weatherTitle).dy,
+          greaterThanOrEqualTo(tester.getBottomLeft(find.byType(AppBar)).dy),
+        );
+
+        final prices = find.text('أسعار المحاصيل');
+        await tester.scrollUntilVisible(
+          prices,
+          160,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+        final pricesText = tester.widget<Text>(prices);
+        expect(pricesText.maxLines, 2);
+        expect(pricesText.overflow, isNull);
+        expect(tester.takeException(), isNull);
+
+        final featureCards = find.byType(InkWell).evaluate().where((e) {
+          final rect = tester.getRect(find.byWidget(e.widget));
+          return rect.width > 120 && rect.height > 140;
+        }).toList();
+        expect(featureCards.length, greaterThanOrEqualTo(4));
+
+        await tester.drag(
+          find.byType(Scrollable).first,
+          const Offset(0, 1200),
+        );
+        await tester.pumpAndSettle();
+        expect(find.textContaining('طقس اليوم'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      });
+    }
+  }
+
   testWidgets('home service cards open real sections', (tester) async {
     await pumpApp(tester);
 
@@ -99,7 +147,7 @@ void main() {
 
     await tester.tap(find.text('أسعار المحاصيل'));
     await tester.pumpAndSettle();
-    expect(find.text('لا نعرض سعرًا بلا مصدر وتاريخ'), findsOneWidget);
+    expect(find.text('أسعار بمصدر وتاريخ، من غير تخمين'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
