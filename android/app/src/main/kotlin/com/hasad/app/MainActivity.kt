@@ -261,6 +261,27 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "hasad/secure_store")
+            .setMethodCallHandler { call, result ->
+                val key = call.argument<String>("key").orEmpty()
+                if (key.isBlank()) {
+                    result.success(false)
+                    return@setMethodCallHandler
+                }
+                when (call.method) {
+                    "write" -> result.success(
+                        SecureStore.write(
+                            this,
+                            key,
+                            call.argument<String>("value").orEmpty()
+                        )
+                    )
+                    "read" -> result.success(SecureStore.read(this, key))
+                    "delete" -> result.success(SecureStore.delete(this, key))
+                    else -> result.notImplemented()
+                }
+            }
+
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "hasad/notifications")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -301,30 +322,17 @@ class MainActivity : FlutterActivity() {
                             val alarm =
                                 getSystemService(Context.ALARM_SERVICE) as AlarmManager
                             try {
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                                    alarm.setAndAllowWhileIdle(
-                                        AlarmManager.RTC_WAKEUP,
-                                        at,
-                                        pending
-                                    )
-                                } else {
-                                    alarm.set(AlarmManager.RTC_WAKEUP, at, pending)
-                                }
+                                // تذكيرات زراعية لا تحتاج صلاحية المنبه الدقيق؛
+                                // نافذة 15 دقيقة تكفي وتقلل الصلاحيات.
+                                alarm.setWindow(
+                                    AlarmManager.RTC_WAKEUP,
+                                    at,
+                                    15 * 60 * 1000L,
+                                    pending
+                                )
                                 result.success(true)
-                            } catch (_: SecurityException) {
-                                // Exact alarms can be denied on newer Android;
-                                // fall back to an inexact window.
-                                try {
-                                    alarm.setWindow(
-                                        AlarmManager.RTC_WAKEUP,
-                                        at,
-                                        15 * 60 * 1000L,
-                                        pending
-                                    )
-                                    result.success(true)
-                                } catch (_: Exception) {
-                                    result.success(false)
-                                }
+                            } catch (_: Exception) {
+                                result.success(false)
                             }
                         }
                     }

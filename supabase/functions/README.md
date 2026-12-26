@@ -1,8 +1,8 @@
-# Supabase Edge Functions لحصاد — تصميم، لم تُنشر بعد
+# Supabase Edge Functions لحصاد — مبنية محليًا، لم تُنشر بعد
 
-هذا الملف يوثّق الدوال الخادمية المطلوبة وحدودها. **لا توجد هنا شيفرة دوال
-منشورة في هذه المرحلة**، ولم يُنشر أو يُدفع شيء. كل دالة تُبنى وتُختبر
-وتُنشر لاحقًا بقرار من Ahmad، وبعد تشغيل `supabase/schema.sql`.
+توجد هنا شيفرة 10 دوال خادمية مبنية محليًا ومتحقق من صياغتها بالتجميع،
+لكن **لم تُنشر ولم تُفعّل ولم تُختبر على Supabase حي**. النشر لاحقًا بقرار
+من Ahmad، وبعد تشغيل `supabase/schema.sql` على مشروع تجريبي واختبار RLS.
 
 ## قواعد عامة لكل دالة
 
@@ -19,7 +19,7 @@
 - أخطاء المزود الخارجي ترجع للمستخدم برسالة عربية آمنة، والتفاصيل في logs
   الخادم فقط.
 
-## الدوال المطلوبة
+## الدوال المبنية محليًا
 
 ### 1. `gemini-proxy` — فحص النبات والمستشار
 
@@ -112,7 +112,9 @@
 SUPABASE_URL
 SUPABASE_SERVICE_ROLE_KEY   # خادم فقط
 GEMINI_API_KEY
-COPERNICUS_CLIENT_ID / COPERNICUS_CLIENT_SECRET   # أو بيانات مزود Sentinel المختار
+SENTINEL_NDVI_ENDPOINT / SENTINEL_API_KEY          # عقد مزود NDVI المختار
+HASAD_CRON_SECRET                                  # مهام مجدولة فقط
+PRICES_TRUSTED_SOURCE_NAMES                        # مصادر رسمية معتمدة للاعتماد التلقائي
 WEATHER_API_KEY             # إن اختير مزود بمفتاح
 PRICES_API_KEY              # إن وجد مصدر أسعار بمفتاح
 FCM_SERVICE_ACCOUNT_JSON    # أو بيانات APNs/FCM المختارة
@@ -127,8 +129,22 @@ Ahmad/المسؤول بنفسه، ولا تُكتب في ملفات المشرو
 supabase functions deploy gemini-proxy
 supabase functions deploy delete-account
 supabase functions deploy sync-apply
-# ... بقية الدوال بعد بنائها واختبارها
+supabase functions deploy sentinel-ndvi
+supabase functions deploy weather-refresh
+supabase functions deploy prices-ingest
+supabase functions deploy media-publish
+supabase functions deploy notify
+supabase functions deploy twin-run
+supabase functions deploy community-moderate
 ```
 
 قبل أي نشر: اختبار بهوية مستخدمين مختلفين، وحدود معدل، وسلوك فشل
 المزود، وعدم تسرب أي سر في logs أو ردود الخطأ.
+
+
+### 10. `community-moderate` — إشراف المجتمع والأسعار والخبراء
+
+- للمشرف فقط: اعتماد/رفض/طلب تعديل أسئلة وإجابات المجتمع، اعتماد أرصاد
+  الأسعار، توثيق الخبراء أو إيقافهم، وحسم البلاغات.
+- يكتب سجلًا في `moderation_actions` وتنبيهًا داخل التطبيق لصاحب العنصر.
+- شارة الخبير تأتي من `expert_verifications` المعتمدة فقط، لا من ادعاء المستخدم.

@@ -2294,3 +2294,543 @@ comment on table public.media_assets is 'Cloud image library with source/license
 comment on table public.pest_reports is 'Private raw pest reports; public output is pest_report_aggregates with a minimum cell size of 5.';
 comment on view public.pest_report_aggregates is 'Anonymous aggregated pest reports by governorate/center/crop/pest/week, minimum 5 reports per cell.';
 comment on table public.notifications is 'In-app notifications created by server/admin; recipient can only mark read/archived.';
+
+-- ----------------------------------------------------------------------------
+-- 18) إكمال محلي 2026-12-26: بدائل التشخيص، المجتمع، الإشراف، حدود المعدل
+-- ----------------------------------------------------------------------------
+-- هذا القسم قابل لإعادة التشغيل ولا ينشر أي محتوى تلقائيًا. أسئلة المجتمع
+-- وإجاباتها وأرصاد الأسعار تبدأ pending، ولا تظهر للعامة قبل اعتماد مشرف.
+
+alter table public.sync_outbox drop constraint if exists sync_outbox_kind_check;
+alter table public.sync_outbox drop constraint if exists sync_outbox_kind_allowed;
+alter table public.sync_outbox add constraint sync_outbox_kind_allowed
+  check (kind in (
+    'history_event', 'event', 'crop_offer', 'farm_task', 'task',
+    'plant_scan', 'farm', 'farm_crop', 'pest_report',
+    'community_question', 'community_answer', 'price_observation', 'other'
+  ));
+
+alter table public.plant_scans
+  add column if not exists alternatives jsonb not null default '[]'::jsonb;
+alter table public.plant_scans
+  add column if not exists needs_clearer_photo boolean not null default false;
+alter table public.plant_scans
+  add column if not exists client_scan_id text;
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'plant_scans_alternatives_array'
+  ) then
+    alter table public.plant_scans
+      add constraint plant_scans_alternatives_array
+      check (jsonb_typeof(alternatives) = 'array'
+             and jsonb_array_length(alternatives) <= 2);
+  end if;
+end;
+$$;
+create unique index if not exists plant_scans_owner_client_scan_idx
+  on public.plant_scans (owner_id, client_scan_id)
+  where client_scan_id is not null;
+
+create table if not exists public.expert_verifications (
+  user_id uuid primary key references public.profiles(id) on delete cascade,
+  status text not null default 'pending'
+    check (status in ('pending', 'verified', 'rejected', 'suspended')),
+  specialty text not null check (char_length(btrim(specialty)) between 2 and 160),
+  organization text check (organization is null or char_length(organization) <= 200),
+  -- ملاحظة اعتماد خاصة بالمشرف/صاحب الطلب؛ لا تظهر في شارة الخبير العامة.
+  credential_note text check (credential_note is null or char_length(credential_note) <= 2000),
+  reviewed_by uuid references public.profiles(id) on delete set null,
+  reviewed_at timestamptz,
+  expires_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  check (status <> 'verified' or reviewed_at is not null)
+);
+
+create or replace function public.is_verified_expert(p_user_id uuid default auth.uid())
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1
+    from public.expert_verifications e
+    join public.profiles p on p.id = e.user_id
+    where e.user_id = p_user_id
+      and e.status = 'verified'
+      and p.is_active
+      and (e.expires_at is null or e.expires_at > now())
+  );
+$$;
+revoke all on function public.is_verified_expert(uuid) from public;
+grant execute on function public.is_verified_expert(uuid)
+  to anon, authenticated, service_role;
+
+create table if not exists public.community_questions (
+  id uuid primary key default gen_random_uuid(),
+  author_id uuid not null references public.profiles(id) on delete cascade,
+  client_question_id text check (
+    client_question_id is null
+    or char_length(client_question_id) between 1 and 128
+  ),
+  title text not null check (char_length(btrim(title)) between 8 and 180),
+  body text not null check (char_length(btrim(body)) between 20 and 4000),
+  category text not null default 'عام'
+    check (category in ('أمراض وآفات', 'ري وتسميد', 'تربة', 'حصاد وتسويق', 'عام')),
+  crop_name text check (crop_name is null or char_length(crop_name) <= 120),
+  governorate text check (governorate is null or char_length(governorate) <= 80),
+  center text check (center is null or char_length(center) <= 120),
+  image_bucket text not null default 'community-media',
+  image_path text check (image_path is null or char_length(image_path) <= 500),
+  status text not null default 'pending_review'
+    check (status in (
+      'draft', 'pending_review', 'needs_edit', 'approved',
+      'rejected', 'resolved', 'closed'
+    )),
+  moderation_reasons jsonb not null default '[]'::jsonb
+    check (jsonb_typeof(moderation_reasons) = 'array'),
+  approved_by uuid references public.profiles(id) on delete set null,
+  approved_at timestamptz,
+  resolved_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  check (status not in ('approved', 'resolved') or approved_at is not null)
+);
+create unique index if not exists community_questions_author_client_idx
+  on public.community_questions (author_id, client_question_id)
+  where client_question_id is not null;
+create index if not exists community_questions_public_idx
+  on public.community_questions (status, created_at desc)
+  where status in ('approved', 'resolved');
+create index if not exists community_questions_moderation_idx
+  on public.community_questions (status, created_at)
+  where status in ('pending_review', 'needs_edit');
+
+create table if not exists public.community_answers (
+  id uuid primary key default gen_random_uuid(),
+  question_id uuid not null references public.community_questions(id) on delete cascade,
+  author_id uuid not null references public.profiles(id) on delete cascade,
+  client_answer_id text check (
+    client_answer_id is null
+    or char_length(client_answer_id) between 1 and 128
+  ),
+  body text not null check (char_length(btrim(body)) between 10 and 4000),
+  status text not null default 'pending_review'
+    check (status in ('pending_review', 'needs_edit', 'approved', 'rejected')),
+  is_expert_answer boolean not null default false,
+  moderation_reasons jsonb not null default '[]'::jsonb
+    check (jsonb_typeof(moderation_reasons) = 'array'),
+  reviewed_by uuid references public.profiles(id) on delete set null,
+  reviewed_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  check (status <> 'approved' or reviewed_at is not null)
+);
+create unique index if not exists community_answers_author_client_idx
+  on public.community_answers (author_id, client_answer_id)
+  where client_answer_id is not null;
+create index if not exists community_answers_question_idx
+  on public.community_answers (question_id, status, created_at);
+
+create table if not exists public.community_reports (
+  id uuid primary key default gen_random_uuid(),
+  reporter_id uuid not null references public.profiles(id) on delete cascade,
+  question_id uuid references public.community_questions(id) on delete cascade,
+  answer_id uuid references public.community_answers(id) on delete cascade,
+  reason text not null check (reason in (
+    'spam', 'personal_data', 'unsafe_advice', 'off_topic', 'abuse', 'other'
+  )),
+  details text check (details is null or char_length(details) <= 1000),
+  status text not null default 'open'
+    check (status in ('open', 'reviewing', 'resolved', 'dismissed', 'withdrawn')),
+  reviewed_by uuid references public.profiles(id) on delete set null,
+  reviewed_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  check ((question_id is null) <> (answer_id is null))
+);
+create index if not exists community_reports_open_idx
+  on public.community_reports (status, created_at)
+  where status in ('open', 'reviewing');
+
+create table if not exists public.moderation_actions (
+  id uuid primary key default gen_random_uuid(),
+  moderator_id uuid references public.profiles(id) on delete set null,
+  target_type text not null check (target_type in (
+    'community_question', 'community_answer', 'price_observation',
+    'media_asset', 'expert_verification', 'community_report'
+  )),
+  target_id uuid not null,
+  action text not null check (action in (
+    'approve', 'reject', 'needs_edit', 'resolve', 'close',
+    'verify', 'suspend', 'dismiss'
+  )),
+  note text check (note is null or char_length(note) <= 2000),
+  created_at timestamptz not null default now()
+);
+create index if not exists moderation_actions_target_idx
+  on public.moderation_actions (target_type, target_id, created_at desc);
+
+-- حدود معدل خادمية فقط؛ لا يقرأها أو يعدلها التطبيق.
+create table if not exists public.api_rate_limits (
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  bucket text not null check (char_length(bucket) between 1 and 80),
+  window_start timestamptz not null,
+  request_count integer not null default 0 check (request_count >= 0),
+  updated_at timestamptz not null default now(),
+  primary key (user_id, bucket, window_start)
+);
+
+create or replace function public.guard_expert_verification()
+returns trigger language plpgsql as $$
+begin
+  if public.is_privileged() or public.is_admin() then return new; end if;
+  if tg_op = 'INSERT' then
+    if new.status <> 'pending' or new.reviewed_by is not null
+       or new.reviewed_at is not null or new.expires_at is not null then
+      raise exception 'expert verification must start as pending';
+    end if;
+  else
+    if new.user_id <> old.user_id
+       or new.reviewed_by is distinct from old.reviewed_by
+       or new.reviewed_at is distinct from old.reviewed_at
+       or new.expires_at is distinct from old.expires_at then
+      raise exception 'expert review fields are managed by a moderator';
+    end if;
+    if old.status not in ('pending', 'rejected') or new.status <> 'pending' then
+      raise exception 'only a pending or rejected expert request can be resubmitted';
+    end if;
+  end if;
+  return new;
+end;
+$$;
+
+create or replace function public.guard_community_question()
+returns trigger language plpgsql as $$
+begin
+  if public.is_privileged() or public.is_admin() then return new; end if;
+  if tg_op = 'INSERT' then
+    if new.status not in ('draft', 'pending_review', 'needs_edit')
+       or new.approved_by is not null or new.approved_at is not null
+       or new.resolved_at is not null then
+      raise exception 'community questions require moderation before publication';
+    end if;
+  else
+    if new.author_id <> old.author_id
+       or new.client_question_id is distinct from old.client_question_id
+       or new.approved_by is distinct from old.approved_by
+       or new.approved_at is distinct from old.approved_at
+       or new.moderation_reasons is distinct from old.moderation_reasons then
+      raise exception 'community moderation fields are managed by a moderator';
+    end if;
+    if old.status = 'approved' and new.status = 'resolved' then
+      if (to_jsonb(new) - 'status' - 'resolved_at' - 'updated_at')
+         <> (to_jsonb(old) - 'status' - 'resolved_at' - 'updated_at') then
+        raise exception 'only the resolved status can change after approval';
+      end if;
+    elsif old.status not in ('draft', 'pending_review', 'needs_edit')
+          or new.status not in ('draft', 'pending_review') then
+      raise exception 'published community questions cannot be edited by the author';
+    end if;
+  end if;
+  return new;
+end;
+$$;
+
+create or replace function public.guard_community_answer()
+returns trigger language plpgsql as $$
+begin
+  if public.is_privileged() or public.is_admin() then
+    if tg_op = 'INSERT' or new.author_id <> old.author_id then
+      new.is_expert_answer := public.is_verified_expert(new.author_id);
+    end if;
+    return new;
+  end if;
+  if tg_op = 'INSERT' then
+    if new.status <> 'pending_review' or new.reviewed_by is not null
+       or new.reviewed_at is not null then
+      raise exception 'community answers require moderation before publication';
+    end if;
+    new.is_expert_answer := false;
+  else
+    if new.author_id <> old.author_id
+       or new.question_id <> old.question_id
+       or new.client_answer_id is distinct from old.client_answer_id
+       or new.is_expert_answer <> old.is_expert_answer
+       or new.reviewed_by is distinct from old.reviewed_by
+       or new.reviewed_at is distinct from old.reviewed_at
+       or new.moderation_reasons is distinct from old.moderation_reasons then
+      raise exception 'community answer moderation fields are managed by a moderator';
+    end if;
+    if old.status not in ('pending_review', 'needs_edit')
+       or new.status <> 'pending_review' then
+      raise exception 'published community answers cannot be edited by the author';
+    end if;
+  end if;
+  return new;
+end;
+$$;
+
+create or replace function public.guard_community_report()
+returns trigger language plpgsql as $$
+begin
+  if public.is_privileged() or public.is_admin() then return new; end if;
+  if tg_op = 'INSERT' then
+    if new.status <> 'open' or new.reviewed_by is not null
+       or new.reviewed_at is not null then
+      raise exception 'community reports must start as open';
+    end if;
+  else
+    if new.reporter_id <> old.reporter_id
+       or new.question_id is distinct from old.question_id
+       or new.answer_id is distinct from old.answer_id
+       or new.reviewed_by is distinct from old.reviewed_by
+       or new.reviewed_at is distinct from old.reviewed_at then
+      raise exception 'community report review fields are managed by a moderator';
+    end if;
+    if old.status <> 'open' or new.status not in ('open', 'withdrawn') then
+      raise exception 'the reporter can only withdraw an open report';
+    end if;
+  end if;
+  return new;
+end;
+$$;
+
+do $$
+declare
+  t text;
+  r record;
+begin
+  foreach t in array array[
+    'expert_verifications', 'community_questions', 'community_answers',
+    'community_reports', 'api_rate_limits'
+  ] loop
+    execute format('alter table public.%I enable row level security', t);
+    execute format('drop trigger if exists %I on public.%I', t || '_set_updated_at', t);
+    execute format(
+      'create trigger %I before update on public.%I for each row execute function public.set_updated_at()',
+      t || '_set_updated_at', t);
+    execute format('revoke all on table public.%I from anon, authenticated', t);
+    execute format('grant all on table public.%I to service_role', t);
+  end loop;
+
+  foreach t in array array[
+    'expert_verifications', 'community_questions',
+    'community_answers', 'community_reports'
+  ] loop
+    execute format(
+      'grant select, insert, update, delete on table public.%I to authenticated', t);
+    execute format('drop policy if exists %I on public.%I', t || '_admin_all', t);
+    execute format(
+      'create policy %I on public.%I for all to authenticated '
+      'using (public.is_admin()) with check (public.is_admin())',
+      t || '_admin_all', t);
+  end loop;
+
+  for r in
+    select * from (values
+      ('expert_verifications', 'guard_expert_verification'),
+      ('community_questions', 'guard_community_question'),
+      ('community_answers', 'guard_community_answer'),
+      ('community_reports', 'guard_community_report')
+    ) as x(tbl, fn)
+  loop
+    execute format('drop trigger if exists %I on public.%I', r.tbl || '_guard', r.tbl);
+    execute format(
+      'create trigger %I before insert or update on public.%I for each row execute function public.%I()',
+      r.tbl || '_guard', r.tbl, r.fn);
+    execute format(
+      'revoke all on function public.%I() from public, anon, authenticated', r.fn);
+  end loop;
+end;
+$$;
+
+alter table public.moderation_actions enable row level security;
+revoke all on table public.moderation_actions from anon, authenticated;
+grant select, insert on table public.moderation_actions to authenticated;
+grant all on table public.moderation_actions to service_role;
+drop policy if exists moderation_actions_admin_all on public.moderation_actions;
+create policy moderation_actions_admin_all on public.moderation_actions
+  for all to authenticated
+  using (public.is_admin()) with check (public.is_admin());
+
+drop policy if exists expert_verifications_select_own on public.expert_verifications;
+create policy expert_verifications_select_own on public.expert_verifications
+  for select to authenticated using (auth.uid() = user_id);
+drop policy if exists expert_verifications_insert_own on public.expert_verifications;
+create policy expert_verifications_insert_own on public.expert_verifications
+  for insert to authenticated with check (auth.uid() = user_id);
+drop policy if exists expert_verifications_update_own on public.expert_verifications;
+create policy expert_verifications_update_own on public.expert_verifications
+  for update to authenticated
+  using (auth.uid() = user_id) with check (auth.uid() = user_id);
+
+-- شارة عامة محدودة؛ لا تكشف ملاحظة الاعتماد أو بيانات الاتصال.
+create or replace view public.expert_badges
+with (security_barrier = true) as
+select e.user_id, e.specialty, e.reviewed_at as verified_at
+from public.expert_verifications e
+join public.profiles p on p.id = e.user_id
+where e.status = 'verified' and p.is_active
+  and (e.expires_at is null or e.expires_at > now());
+revoke all on table public.expert_badges from public;
+grant select on table public.expert_badges to anon, authenticated, service_role;
+
+drop policy if exists community_questions_select_public on public.community_questions;
+create policy community_questions_select_public on public.community_questions
+  for select to anon, authenticated
+  using (status in ('approved', 'resolved'));
+grant select on table public.community_questions to anon;
+drop policy if exists community_questions_select_own on public.community_questions;
+create policy community_questions_select_own on public.community_questions
+  for select to authenticated using (auth.uid() = author_id);
+drop policy if exists community_questions_insert_own on public.community_questions;
+create policy community_questions_insert_own on public.community_questions
+  for insert to authenticated with check (auth.uid() = author_id);
+drop policy if exists community_questions_update_own on public.community_questions;
+create policy community_questions_update_own on public.community_questions
+  for update to authenticated
+  using (auth.uid() = author_id) with check (auth.uid() = author_id);
+drop policy if exists community_questions_delete_own_unpublished on public.community_questions;
+create policy community_questions_delete_own_unpublished on public.community_questions
+  for delete to authenticated
+  using (auth.uid() = author_id
+         and status in ('draft', 'pending_review', 'needs_edit', 'rejected'));
+
+drop policy if exists community_answers_select_public on public.community_answers;
+create policy community_answers_select_public on public.community_answers
+  for select to anon, authenticated
+  using (
+    status = 'approved'
+    and exists (
+      select 1 from public.community_questions q
+      where q.id = question_id and q.status in ('approved', 'resolved')
+    )
+  );
+grant select on table public.community_answers to anon;
+drop policy if exists community_answers_select_own on public.community_answers;
+create policy community_answers_select_own on public.community_answers
+  for select to authenticated using (auth.uid() = author_id);
+drop policy if exists community_answers_insert_own on public.community_answers;
+create policy community_answers_insert_own on public.community_answers
+  for insert to authenticated
+  with check (
+    auth.uid() = author_id
+    and exists (
+      select 1 from public.community_questions q
+      where q.id = question_id and q.status in ('approved', 'resolved')
+    )
+  );
+drop policy if exists community_answers_update_own on public.community_answers;
+create policy community_answers_update_own on public.community_answers
+  for update to authenticated
+  using (auth.uid() = author_id) with check (auth.uid() = author_id);
+drop policy if exists community_answers_delete_own_unpublished on public.community_answers;
+create policy community_answers_delete_own_unpublished on public.community_answers
+  for delete to authenticated
+  using (auth.uid() = author_id
+         and status in ('pending_review', 'needs_edit', 'rejected'));
+
+drop policy if exists community_reports_select_own on public.community_reports;
+create policy community_reports_select_own on public.community_reports
+  for select to authenticated using (auth.uid() = reporter_id);
+drop policy if exists community_reports_insert_own on public.community_reports;
+create policy community_reports_insert_own on public.community_reports
+  for insert to authenticated with check (auth.uid() = reporter_id);
+drop policy if exists community_reports_update_own on public.community_reports;
+create policy community_reports_update_own on public.community_reports
+  for update to authenticated
+  using (auth.uid() = reporter_id) with check (auth.uid() = reporter_id);
+
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types) values
+  ('community-media', 'community-media', false, 10485760,
+   array['image/jpeg', 'image/png', 'image/webp'])
+on conflict (id) do update set
+  public = excluded.public,
+  file_size_limit = excluded.file_size_limit,
+  allowed_mime_types = excluded.allowed_mime_types;
+
+drop policy if exists hasad_community_storage_select_own on storage.objects;
+create policy hasad_community_storage_select_own on storage.objects
+  for select to authenticated
+  using (bucket_id = 'community-media'
+         and ((storage.foldername(name))[1] = auth.uid()::text
+              or public.is_admin()));
+drop policy if exists hasad_community_storage_insert_own on storage.objects;
+create policy hasad_community_storage_insert_own on storage.objects
+  for insert to authenticated
+  with check (bucket_id = 'community-media'
+              and (storage.foldername(name))[1] = auth.uid()::text);
+drop policy if exists hasad_community_storage_update_own on storage.objects;
+create policy hasad_community_storage_update_own on storage.objects
+  for update to authenticated
+  using (bucket_id = 'community-media'
+         and (storage.foldername(name))[1] = auth.uid()::text)
+  with check (bucket_id = 'community-media'
+              and (storage.foldername(name))[1] = auth.uid()::text);
+drop policy if exists hasad_community_storage_delete_own on storage.objects;
+create policy hasad_community_storage_delete_own on storage.objects
+  for delete to authenticated
+  using (bucket_id = 'community-media'
+         and ((storage.foldername(name))[1] = auth.uid()::text
+              or public.is_admin()));
+
+comment on table public.community_questions is
+  'Farmer questions; only approved/resolved rows are public. Pending rows are author/admin only.';
+comment on table public.community_answers is
+  'Moderated answers; expert badge is set from verified expert status, never self-declared.';
+comment on table public.expert_verifications is
+  'Private expert credential review. Public output is expert_badges only.';
+comment on table public.api_rate_limits is
+  'Server-only rate-limit counters for Edge Functions.';
+
+-- مفاتيح منع تكرار إضافية لتطبيق المزامنة وحد المعدل الذري.
+alter table public.price_observations
+  add column if not exists client_observation_id text;
+create unique index if not exists price_observations_submitter_client_idx
+  on public.price_observations (submitted_by, client_observation_id)
+  where submitted_by is not null and client_observation_id is not null;
+alter table public.farm_tasks add column if not exists client_task_id text;
+create unique index if not exists farm_tasks_owner_client_idx
+  on public.farm_tasks (owner_id, client_task_id)
+  where client_task_id is not null;
+alter table public.history_events add column if not exists client_event_id text;
+create unique index if not exists history_events_owner_client_idx
+  on public.history_events (owner_id, client_event_id)
+  where client_event_id is not null;
+alter table public.crop_offers add column if not exists client_offer_id text;
+create unique index if not exists crop_offers_seller_client_idx
+  on public.crop_offers (seller_id, client_offer_id)
+  where client_offer_id is not null;
+
+create or replace function public.increment_rate_limit(
+  p_user_id uuid,
+  p_bucket text,
+  p_window_start timestamptz,
+  p_limit integer
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_count integer;
+begin
+  insert into public.api_rate_limits (user_id, bucket, window_start, request_count)
+  values (p_user_id, p_bucket, p_window_start, 1)
+  on conflict (user_id, bucket, window_start)
+  do update set request_count = public.api_rate_limits.request_count + 1,
+                updated_at = now()
+  returning request_count into v_count;
+  return v_count <= p_limit;
+end;
+$$;
+revoke all on function public.increment_rate_limit(uuid, text, timestamptz, integer)
+  from public, anon, authenticated;
+grant execute on function public.increment_rate_limit(uuid, text, timestamptz, integer)
+  to service_role;
