@@ -1375,7 +1375,7 @@ class _ScanState extends State<ScanPage> {
           height: 320,
           decoration: BoxDecoration(
             gradient: const LinearGradient(
-              colors: [const Color(0xFFEAF5EA), const Color(0xFFFFF4D6)],
+              colors: [Color(0xFFEAF5EA), Color(0xFFFFF4D6)],
             ),
             borderRadius: BorderRadius.circular(28),
             border: Border.all(color: green.withOpacity(.18)),
