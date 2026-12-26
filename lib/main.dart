@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -19,6 +20,7 @@ import 'roadmap_pages.dart';
 import 'core_enhancements.dart';
 import 'special_farms.dart';
 import 'local_completion.dart';
+import 'privacy_policy.dart';
 
 const green = Color(0xFF1B5E20);
 const deepGreen = Color(0xFF0D3B16);
@@ -28,12 +30,16 @@ const warmGold = Color(0xFFF2C94C);
 const bg = Color(0xFFF5F7F5);
 const ink = Color(0xFF17251A);
 const muted = Color(0xFF526158);
+// مفتاح Gemini لا يدخل نسخة النشر إطلاقًا: طلبات الذكاء تمر بخادم وسيط
+// (Supabase Edge Function باسم gemini-proxy) يحمل المفتاح سرًا على الخادم.
+// المسار المباشر بالمفتاح متاح في نسخ التطوير (debug) فقط للتجربة المحلية،
+// ونسخة release تتجاهله حتى لو مُرّر بالخطأ وقت البناء.
 const geminiKey = String.fromEnvironment('GEMINI_API_KEY');
-// عند تفعيل الخادم، مرّر رابط Edge Function هنا بدل وضع مفتاح Gemini في APK.
-// مثال: --dart-define=HASAD_AI_PROXY_URL=https://.../functions/v1/gemini-proxy
-const aiProxyUrl = String.fromEnvironment('HASAD_AI_PROXY_URL');
-bool get aiServiceConfigured =>
-    aiProxyUrl.trim().isNotEmpty || geminiKey.trim().isNotEmpty;
+const _aiProxyUrlEnv = String.fromEnvironment('HASAD_AI_PROXY_URL');
+String get aiProxyUrl => _aiProxyUrlEnv.trim().isNotEmpty
+    ? _aiProxyUrlEnv.trim()
+    : '$supabaseUrl/functions/v1/gemini-proxy';
+bool get aiServiceConfigured => true;
 // Ordered from fastest/cheapest to stronger multimodal models.
 const geminiModels = <String>[
   'gemini-3.1-flash-lite',
@@ -146,11 +152,12 @@ String geminiText(http.Response response) {
 }
 
 Future<String> geminiGenerate(Map<String, dynamic> body) async {
-  if (aiProxyUrl.trim().isNotEmpty) {
+  final useProxy = !kDebugMode || _aiProxyUrlEnv.trim().isNotEmpty;
+  if (useProxy) {
     final token = await SupabaseService().accessToken();
     if (token == null) {
       throw GeminiException(
-        'سجّل الدخول أولًا لاستخدام خدمة الذكاء الآمنة.',
+        'سجّل الدخول أولًا لاستخدام خدمة الذكاء الآمنة. إن لم تكن الحسابات مفعّلة بعد فالخدمة تنتظر تفعيل الخادم.',
       );
     }
     try {
@@ -7480,11 +7487,11 @@ class _ProfilePageState extends State<ProfilePage> {
               _SettingsTile(
                 icon: Icons.privacy_tip_outlined,
                 title: 'الخصوصية وحذف البيانات',
-                subtitle: 'بياناتك لا تُشارك دون إذنك',
-                onTap: () => _showMessage(
-                  context,
-                  'الخصوصية',
-                  'قبل النشر على Google Play ستتوفر سياسة خصوصية عربية وطريقة واضحة لحذف الحساب والبيانات. في هذه النسخة التجريبية يمكنك حذف البيانات المحلية من الزر أسفل الصفحة.',
+                subtitle: 'سياسة الخصوصية وطريقة حذف الحساب والبيانات',
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const PrivacyPolicyPage(),
+                  ),
                 ),
               ),
               _SettingsTile(
