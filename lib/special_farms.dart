@@ -6,7 +6,7 @@ const _muted = Color(0xFF526158);
 class _Section extends StatelessWidget {
   final String title;
   final String body;
-  const _Section(this.title, this.body);
+  const _Section(this.title, this.body, {super.key});
   @override
   Widget build(BuildContext context) => Card(
         child: Padding(
@@ -30,7 +30,7 @@ class _GuidePage extends StatelessWidget {
   final VoidCallback? onCalculator;
   final VoidCallback? onLibrary;
   const _GuidePage(this.title, this.intro, this.sections,
-      {this.onCalculator, this.onLibrary});
+      {super.key, this.onCalculator, this.onLibrary});
   @override
   Widget build(BuildContext context) => Scaffold(
         appBar: AppBar(title: Text(title)),
