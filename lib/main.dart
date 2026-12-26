@@ -6213,13 +6213,13 @@ class _PestMapPageState extends State<PestMapPage> {
                               child: Center(
                                 child: Container(
                                   width: (byCenter[center] ?? 0) == 0
-                                      ? 10
+                                      ? 10.0
                                       : 14 +
                                           26 *
                                               ((byCenter[center] ?? 0) /
                                                   maxCount),
                                   height: (byCenter[center] ?? 0) == 0
-                                      ? 10
+                                      ? 10.0
                                       : 14 +
                                           26 *
                                               ((byCenter[center] ?? 0) /
