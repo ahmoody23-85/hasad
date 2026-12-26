@@ -13,6 +13,8 @@ import 'package:flutter/services.dart';
 
 import 'app_icons.dart';
 import 'plant_images.dart';
+import 'plant_guide_data.dart';
+import 'market_listing.dart';
 
 const green = Color(0xFF1B5E20);
 const deepGreen = Color(0xFF0D3B16);
@@ -2541,10 +2543,49 @@ class MarketPricesPage extends StatelessWidget {
 
   const MarketPricesPage({super.key, required this.onAdvisor});
 
+  // Documented price snapshot, updated 2026-12-26. No invented prices:
+  // every row carries its source and date, and daily wholesale prices are
+  // a dated snapshot until a live official feed is connected.
+  static const _officialPrices = <(String, String, String)>[
+    (
+      'القمح — سعر التوريد للموسم الجديد',
+      '2850 جنيهًا للأردب',
+      'وزارة التموين والتجارة الداخلية، 14 ديسمبر 2026'
+    ),
+    (
+      'قصب السكر — سعر التوريد المعتمد 2025/2026',
+      '2500 جنيه للطن',
+      'قرار مجلس الوزراء، أغسطس 2025؛ وسعر الموسم الجديد ما زال محل دراسة مع وزارتي المالية والزراعة (وزارة التموين، 14 ديسمبر 2026)'
+    ),
+    (
+      'بنجر السكر — سعر التوريد المعتمد 2025/2026',
+      '2000 جنيه للطن',
+      'قرار مجلس الوزراء، أغسطس 2025؛ وسعر الموسم الجديد ما زال محل دراسة (وزارة التموين، 14 ديسمبر 2026)'
+    ),
+  ];
+
+  static const _wholesalePrices = <(String, String)>[
+    ('طماطم', '12 - 20 جنيهًا للكيلو'),
+    ('بطاطس', '8 - 18 جنيهًا للكيلو'),
+    ('بصل أبيض', '17 - 23 جنيهًا للكيلو'),
+    ('بصل أحمر', '17 - 20 جنيهًا للكيلو'),
+    ('كوسة', '15 - 35 جنيهًا للكيلو'),
+    ('جزر', '7 - 9 جنيهات للكيلو'),
+    ('فاصوليا خضراء', '20 - 30 جنيهًا للكيلو'),
+    ('ثوم', '20 - 35 جنيهًا للكيلو'),
+    ('برتقال بلدي', '8 - 15 جنيهًا للكيلو'),
+    ('برتقال أبو سرة', '8 - 20 جنيهًا للكيلو'),
+    ('يوسفي', '8 - 20 جنيهًا للكيلو'),
+    ('ليمون بلدي', '15 - 27 جنيهًا للكيلو'),
+    ('جوافة', '8 - 18 جنيهًا للكيلو'),
+    ('رمان', '20 - 35 جنيهًا للكيلو'),
+    ('فراولة', '20 - 32 جنيهًا للكيلو'),
+  ];
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('أسعار المحاصيل')),
+      appBar: AppBar(title: const Text('أسعار المحاصيل وعرض المحصول')),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
         children: [
@@ -2569,13 +2610,13 @@ class MarketPricesPage extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'لا نعرض سعرًا بلا مصدر وتاريخ',
+                          'أسعار بمصدر وتاريخ، من غير تخمين',
                           style: TextStyle(
                               fontSize: 20, fontWeight: FontWeight.w900),
                         ),
                         SizedBox(height: 6),
                         Text(
-                          'ربط الأسعار اليومية بمصدر رسمي أو سوق موثوق لم يكتمل بعد، لذلك لا توجد أرقام تقديرية هنا حتى لا تضلّل قرار البيع.',
+                          'آخر تحديث للأسعار المعروضة: 26 ديسمبر 2026. أسعار الجملة لقطة بتاريخها من سوق العبور، وبتتغير كل يوم، فاتأكد من سعر يوم البيع قبل ما تقرر.',
                           style: TextStyle(
                               color: muted,
                               height: 1.65,
@@ -2588,30 +2629,62 @@ class MarketPricesPage extends StatelessWidget {
               ),
             ),
           ),
+          const SizedBox(height: 14),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                    builder: (_) => const CropListingPage()),
+              ),
+              icon: const Icon(Icons.storefront_outlined),
+              label: const Text('اعرض محصولك للبيع — بذرة البورصة'),
+            ),
+          ),
           const SizedBox(height: 18),
           const SectionTitle(
-            'محاصيل ستتم متابعتها',
-            subtitle:
-                'عند ربط المصدر سيظهر السعر والوحدة والسوق وتاريخ التحديث',
+            'أسعار التوريد الرسمية',
+            subtitle: 'المحاصيل الاستراتيجية بمصدرها وتاريخها',
           ),
-          for (final crop in cropInfos) ...[
+          for (final price in _officialPrices) ...[
             Card(
               child: ListTile(
-                leading: CircleAvatar(
-                  backgroundColor: const Color(0xFFEAF5EA),
-                  child: Icon(crop.icon, color: green),
+                leading: const CircleAvatar(
+                  backgroundColor: Color(0xFFEAF5EA),
+                  child: Icon(Icons.verified_outlined, color: green),
                 ),
-                title: Text(crop.name,
+                title: Text(price.$1,
                     style: const TextStyle(fontWeight: FontWeight.w900)),
-                subtitle: Text('${crop.category} • ${crop.season}'),
-                trailing: const Text(
-                  'بانتظار المصدر',
-                  style: TextStyle(
-                      color: Color(0xFF9A7418), fontWeight: FontWeight.w900),
-                ),
+                subtitle: Text('${price.$2}\nالمصدر: ${price.$3}',
+                    style: const TextStyle(height: 1.55)),
+                isThreeLine: true,
               ),
             ),
             const SizedBox(height: 10),
+          ],
+          const SizedBox(height: 8),
+          const SectionTitle(
+            'أسعار جملة سوق العبور',
+            subtitle:
+                'لقطة 26 ديسمبر 2026 من الأسعار المعلنة بسوق العبور للجملة، والمدى حسب الجودة والحجم',
+          ),
+          for (final price in _wholesalePrices) ...[
+            Card(
+              child: ListTile(
+                leading: const CircleAvatar(
+                  backgroundColor: Color(0xFFEAF5EA),
+                  child: Icon(Icons.storefront_outlined, color: green),
+                ),
+                title: Text(price.$1,
+                    style: const TextStyle(fontWeight: FontWeight.w900)),
+                trailing: Text(
+                  price.$2,
+                  style: const TextStyle(
+                      color: green, fontWeight: FontWeight.w900),
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
           ],
           const SizedBox(height: 8),
           FilledButton.icon(
@@ -3959,6 +4032,95 @@ class PlantDetailPage extends StatelessWidget {
                             color: green)),
                     const SizedBox(height: 6),
                     Text(section.$2, style: const TextStyle(height: 1.7)),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+          ],
+          if (companionWeeds[plant.name] != null) ...[
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('الحشائش المصاحبة وطريقة التعامل معها',
+                        style: TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w900,
+                            color: green)),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final weedName
+                            in companionWeeds[plant.name]!.weeds)
+                          ActionChip(
+                            label: Text(weedName),
+                            backgroundColor: const Color(0xFFEAF5EA),
+                            side: const BorderSide(
+                                color: Color(0xFFDCE7DA)),
+                            onPressed: () {
+                              final matches = plantLibrary
+                                  .where((p) => p.name == weedName)
+                                  .toList();
+                              if (matches.isNotEmpty) {
+                                Navigator.of(context).push(
+                                  MaterialPageRoute<void>(
+                                      builder: (_) => PlantDetailPage(
+                                          plant: matches.first)),
+                                );
+                              }
+                            },
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Text(companionWeeds[plant.name]!.handling,
+                        style: const TextStyle(height: 1.7)),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+          ],
+          if (plantingGuides[plant.name] != null) ...[
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                        plant.category == 'حشائش'
+                            ? 'مواعيد الظهور والإزالة'
+                            : 'مواعيد الزراعة والحصاد',
+                        style: const TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w900,
+                            color: green)),
+                    const SizedBox(height: 8),
+                    Text(
+                        '${plant.category == 'حشائش' ? 'موعد الظهور' : 'موعد الزراعة'}: ${plantingGuides[plant.name]!.planting}',
+                        style: const TextStyle(height: 1.7)),
+                    const SizedBox(height: 6),
+                    Text(
+                        'مدة البقاء في الأرض: ${plantingGuides[plant.name]!.duration}',
+                        style: const TextStyle(height: 1.7)),
+                    const SizedBox(height: 6),
+                    Text(
+                        '${plant.category == 'حشائش' ? 'موعد الإزالة' : 'موعد الحصاد وعلامات النضج'}: ${plantingGuides[plant.name]!.harvestTime}',
+                        style: const TextStyle(height: 1.7)),
+                    const SizedBox(height: 6),
+                    Text(
+                        '${plant.category == 'حشائش' ? 'طريقة التعامل' : 'طريقة الحصاد وبعده'}: ${plantingGuides[plant.name]!.harvestMethod}',
+                        style: const TextStyle(height: 1.7)),
+                    const SizedBox(height: 6),
+                    const Text(
+                        'مواعيد إرشادية لمصر والمنيا وتختلف بالصنف والطقس وطريقة الري. سجّل محصولك في سجلّي الزراعي لتوليد مواعيد عملياته.',
+                        style: TextStyle(color: muted, height: 1.6)),
                   ],
                 ),
               ),
