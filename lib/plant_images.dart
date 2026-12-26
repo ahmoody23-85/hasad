@@ -20,7 +20,7 @@ class PlantImage {
   Uint8List get bytes => base64Decode(_b64);
 }
 
-const plantImages = <PlantImage>[...plantImagesPart0, ...plantImagesPart1, ...plantImagesPart2, ...plantImagesPart3, ...plantImagesPart4, ...plantImagesPart5, ...plantImagesPart6, ...plantImagesPart7, ...plantImagesPart8, ...plantImagesPart9];
+final plantImages = <PlantImage>[...plantImagesPart0, ...plantImagesPart1, ...plantImagesPart2, ...plantImagesPart3, ...plantImagesPart4, ...plantImagesPart5, ...plantImagesPart6, ...plantImagesPart7, ...plantImagesPart8, ...plantImagesPart9];
 
 const plantImageAliases = <String, List<String>>{
   'البرسيم': ['البرسيم المصري'],
