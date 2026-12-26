@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -7,15 +8,18 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:speech_to_text/speech_to_text.dart' as stt;
+
+import 'plant_images.dart';
 
 const green = Color(0xFF1B5E20);
 const deepGreen = Color(0xFF0D3B16);
 const freshGreen = Color(0xFF2E9E4F);
 const gold = Color(0xFFD4AF37);
 const warmGold = Color(0xFFF2C94C);
-const bg = Color(0xFFFAFAF7);
+const bg = Color(0xFFF5F7F5);
 const ink = Color(0xFF17251A);
-const muted = Color(0xFF68766B);
+const muted = Color(0xFF526158);
 const geminiKey = String.fromEnvironment('GEMINI_API_KEY');
 // Ordered from fastest/cheapest to stronger multimodal models.
 const geminiModels = <String>[
@@ -62,12 +66,16 @@ String geminiText(http.Response response) {
   if (response.statusCode != 200) {
     throw GeminiException(geminiErrorMessage(response));
   }
-  final data = jsonDecode(response.body) as Map<String, dynamic>;
-  final candidates = data['candidates'];
+  final decoded = jsonDecode(response.body);
+  if (decoded is! Map<String, dynamic>) {
+    throw GeminiException('رجع Gemini باستجابة غير مفهومة. حاول مرة أخرى.');
+  }
+  final candidates = decoded['candidates'];
   if (candidates is! List || candidates.isEmpty) {
     throw GeminiException('لم يرجع Gemini بنتيجة. جرّب صورة أو سؤالًا أوضح.');
   }
-  final content = (candidates.first as Map<String, dynamic>)['content'];
+  final first = candidates.first;
+  final content = first is Map<String, dynamic> ? first['content'] : null;
   final parts = content is Map<String, dynamic> ? content['parts'] : null;
   if (parts is! List || parts.isEmpty) {
     throw GeminiException('لم يرجع Gemini بنص نتيجة.');
@@ -83,33 +91,52 @@ String geminiText(http.Response response) {
 
 Future<String> geminiGenerate(Map<String, dynamic> body) async {
   final failures = <String>[];
-  http.Response? lastResponse;
+  String? lastError;
 
   Future<http.Response> send(String model) {
-    return http.post(
-      Uri.parse(
-        'https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent',
-      ),
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': geminiKey.trim(),
-      },
-      body: jsonEncode(body),
-    );
+    return http
+        .post(
+          Uri.parse(
+            'https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent',
+          ),
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': geminiKey.trim(),
+          },
+          body: jsonEncode(body),
+        )
+        .timeout(const Duration(seconds: 45));
   }
 
   bool retryable(int statusCode) =>
       statusCode == 404 || statusCode == 429 || statusCode == 503;
 
-  for (var i = 0; i < geminiModels.length; i++) {
-    final model = geminiModels[i];
-    final response = await send(model);
-    if (response.statusCode == 200) return geminiText(response);
-    if (!retryable(response.statusCode)) {
-      throw GeminiException(geminiErrorMessage(response));
+  Future<String?> attempt(String model, String label) async {
+    try {
+      final response = await send(model);
+      if (response.statusCode == 200) return geminiText(response);
+      if (!retryable(response.statusCode)) {
+        throw GeminiException(geminiErrorMessage(response));
+      }
+      failures.add('$label: ${response.statusCode}');
+      lastError = geminiErrorMessage(response);
+      return null;
+    } on TimeoutException {
+      failures.add('$label: انتهت المهلة');
+      lastError = 'انتهت مهلة الاتصال بـ Gemini.';
+      return null;
+    } on SocketException {
+      throw GeminiException(
+          'تعذر الاتصال بالإنترنت. تأكد من الشبكة ثم حاول مرة أخرى.');
+    } on http.ClientException {
+      throw GeminiException(
+          'تعذر الاتصال بخدمة Gemini. تأكد من الإنترنت ثم حاول مرة أخرى.');
     }
-    lastResponse = response;
-    failures.add('$model: ${response.statusCode}');
+  }
+
+  for (var i = 0; i < geminiModels.length; i++) {
+    final result = await attempt(geminiModels[i], geminiModels[i]);
+    if (result != null) return result;
     if (i < geminiModels.length - 1) {
       await Future<void>.delayed(Duration(milliseconds: 600 + (i * 400)));
     }
@@ -117,19 +144,14 @@ Future<String> geminiGenerate(Map<String, dynamic> body) async {
 
   // One final short retry of the cheapest model for transient overload/quota.
   await Future<void>.delayed(const Duration(milliseconds: 1500));
-  final retryModel = geminiModels.first;
-  final retryResponse = await send(retryModel);
-  if (retryResponse.statusCode == 200) return geminiText(retryResponse);
-  if (!retryable(retryResponse.statusCode)) {
-    throw GeminiException(geminiErrorMessage(retryResponse));
-  }
-  lastResponse = retryResponse;
-  failures.add('$retryModel (إعادة): ${retryResponse.statusCode}');
+  final retry =
+      await attempt(geminiModels.first, '${geminiModels.first} (إعادة)');
+  if (retry != null) return retry;
 
   throw GeminiException(
     'تعذر الوصول إلى Gemini بعد تجربة النماذج البديلة (${failures.join('، ')}). '
     'قد يكون الضغط أو حد الاستخدام مؤقتًا؛ حاول مرة أخرى بعد قليل.'
-    '\n${geminiErrorMessage(lastResponse)}',
+    '${lastError == null ? '' : '\n$lastError'}',
   );
 }
 
@@ -181,8 +203,8 @@ class HasadApp extends StatelessWidget {
           color: Colors.white,
           elevation: 0,
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(22),
-            side: const BorderSide(color: Color(0xFFE7EEE5)),
+            borderRadius: BorderRadius.circular(16),
+            side: const BorderSide(color: Color(0xFFDCE7DA)),
           ),
         ),
         inputDecorationTheme: InputDecorationTheme(
@@ -1071,6 +1093,282 @@ const plantLibrary = <PlantInfo>[
       'الذبول وأعفان الجذور والمن.',
       'صرف جيد ودورة زراعية وحصاد في الموعد.',
       Icons.grain),
+  // محاصيل مصرية إضافية من فهرس مكتبة الصور
+  PlantInfo(
+      'الذرة الرفيعة',
+      'محاصيل حقلية',
+      'صيفي',
+      'محصول حبوب وعلف يتحمل الحرارة والجفاف النسبي.',
+      'ري منتظم في النمو والتزهير وامتلاء الحبوب.',
+      'تسميد متوازن حسب تحليل التربة.',
+      'تُحصد عند جفاف الحبوب وتصلبها.',
+      'الأنثراكنوز، التفحم، والمن.',
+      'تقاوي سليمة ودورة زراعية وفحص مبكر.',
+      Icons.grass),
+  PlantInfo(
+      'الحمص',
+      'محاصيل حقلية',
+      'شتوي',
+      'بقول شتوي حساس لزيادة الرطوبة.',
+      'ري خفيف متباعد وصرف جيد.',
+      'فوسفور وبوتاسيوم حسب التحليل.',
+      'يُحصد عند اصفرار القرون وجفافها.',
+      'لفحة الأسكوكيتا والذبول.',
+      'بذور سليمة وعدم تكرار الزراعة في نفس الأرض.',
+      Icons.grain),
+  PlantInfo(
+      'اللوبيا',
+      'خضر',
+      'صيفي',
+      'بقول خضري صيفي للقرون الخضراء أو البذور الجافة.',
+      'ري منتظم دون تغريق.',
+      'تسميد معتدل، فهي بقولية.',
+      'تُقطف القرون طرية أو تُترك للبذور.',
+      'تبقع الأوراق وفيروس الموزايك والمن.',
+      'بذور سليمة ومكافحة الحشرات الناقلة مبكرًا.',
+      Icons.eco_outlined),
+  PlantInfo(
+      'فول الصويا',
+      'محاصيل حقلية',
+      'صيفي',
+      'محصول بقولي زيتي يحتاج تلقيحًا بكتيريًا مناسبًا.',
+      'ري منتظم خاصة عند التزهير وامتلاء القرون.',
+      'فوسفور وبوتاسيوم حسب التحليل.',
+      'يُحصد عند اصفرار القرون وتساقط الأوراق.',
+      'صدأ الصويا وتبقع الأوراق.',
+      'تقاوي معاملة ودورة زراعية.',
+      Icons.eco),
+  PlantInfo(
+      'الكانولا',
+      'محاصيل حقلية',
+      'شتوي',
+      'محصول زيتي شتوي من العائلة الصليبية.',
+      'ري منتظم في النمو والتزهير.',
+      'نيتروجين وكبريت حسب تحليل التربة.',
+      'تُحصد عند اصفرار القرون وقبل تناثر البذور.',
+      'الساق السوداء والعفن الأبيض.',
+      'دورة زراعية وتهوية وصرف جيد.',
+      Icons.local_florist_outlined),
+  PlantInfo(
+      'الكتان',
+      'محاصيل حقلية',
+      'شتوي',
+      'محصول ألياف وبذور زيتية شتوي.',
+      'ري خفيف منتظم دون تغريق.',
+      'تسميد معتدل حسب الغرض والتحليل.',
+      'يُقلع للألياف قبل تمام النضج، وللبذور عند جفاف الكبسولات.',
+      'صدأ الكتان والذبول.',
+      'تقاوي نظيفة ودورة زراعية.',
+      Icons.grass_outlined),
+  PlantInfo(
+      'القرنبيط',
+      'خضر',
+      'شتوي',
+      'خضار شتوي يحتاج تربة خصبة وجوًا معتدلًا.',
+      'ري منتظم خاصة عند تكوين القرص.',
+      'نيتروجين وبوتاسيوم وبورون حسب التحليل.',
+      'يُحصد عند اكتمال القرص وصلابته وقبل تفتحه.',
+      'العفن الأسود والبياض الزغبي ودودة ورق الكرنب.',
+      'شتلات سليمة وفحص ظهر الورقة.',
+      Icons.circle_outlined),
+  PlantInfo(
+      'السبانخ',
+      'خضر',
+      'شتوي',
+      'خضار ورقي سريع يفضل الجو البارد.',
+      'ري خفيف متقارب.',
+      'نيتروجين معتدل لنمو الأوراق.',
+      'تُحش الأوراق قبل الإزهار.',
+      'البياض الزغبي وتبقع الأوراق والمن.',
+      'تهوية وري صباحي ودورة زراعية.',
+      Icons.local_florist_outlined),
+  PlantInfo(
+      'البطيخ',
+      'خضر',
+      'صيفي',
+      'محصول قرعي صيفي يحتاج حرارة ومساحة واسعة.',
+      'ري منتظم وتقليله قرب النضج.',
+      'بوتاسيوم مهم لحلاوة الثمرة وجودتها.',
+      'يُحصد عند جفاف المحلاق المقابل للثمرة وتغير صوتها.',
+      'الأنثراكنوز والبياض الدقيقي وذبابة القرعيات.',
+      'دورة زراعية وجمع الثمار المصابة.',
+      Icons.circle),
+  PlantInfo(
+      'الشمام',
+      'خضر',
+      'صيفي',
+      'محصول قرعي صيفي عطري الثمار.',
+      'ري منتظم دون بلل زائد للأوراق.',
+      'تسميد متوازن وبوتاسيوم عند نمو الثمرة.',
+      'يُحصد عند اكتمال الرائحة وسهولة انفصال العنق حسب الصنف.',
+      'البياض الدقيقي والزغبي والمن.',
+      'تهوية وفحص ظهر الورقة.',
+      Icons.circle_outlined),
+  PlantInfo(
+      'البرقوق',
+      'فواكه',
+      'متساقط الأوراق',
+      'شجرة فاكهة تحتاج برودة شتوية حسب الصنف.',
+      'ري منتظم وقت نمو الثمرة.',
+      'تسميد متوازن حسب التحليل.',
+      'يُقطف عند اكتمال اللون والطعم.',
+      'جيب البرقوق والعفن البني وذبابة الفاكهة.',
+      'تقليم وجمع الثمار المتساقطة.',
+      Icons.eco_outlined),
+  PlantInfo(
+      'التفاح',
+      'فواكه',
+      'متساقط الأوراق',
+      'شجرة تحتاج ساعات برودة تختلف حسب الصنف والمنطقة.',
+      'ري منتظم خاصة عند نمو الثمرة.',
+      'تسميد متوازن وكالسيوم لجودة الثمرة.',
+      'يُقطف عند اكتمال الحجم واللون والطعم.',
+      'جرب التفاح والبياض الدقيقي ودودة الثمار.',
+      'تقليم وتهوية وجمع الأوراق والثمار المصابة.',
+      Icons.circle),
+  PlantInfo(
+      'البرتقال',
+      'فواكه',
+      'أشجار معمّرة',
+      'من أهم الموالح، يحتاج شمسًا وصرفًا جيدًا.',
+      'ري منتظم وتجنب العطش وقت التزهير والعقد.',
+      'تسميد متوازن وعناصر صغرى عند الحاجة.',
+      'يُقطف عند اكتمال اللون والطعم حسب الصنف.',
+      'تقرح الموالح والتصمغ والحشرات القشرية.',
+      'تقليم للتهوية وعدم جرح الجذع.',
+      Icons.brightness_5_outlined),
+  PlantInfo(
+      'اليوسفي',
+      'فواكه',
+      'أشجار معمّرة',
+      'موالح سهلة التقشير، حساسة لتذبذب الري.',
+      'ري منتظم دون تغريق.',
+      'تسميد متوازن على دفعات.',
+      'يُقطف عند اكتمال اللون والطعم.',
+      'تقرح الموالح والبقعة الدهنية والمن.',
+      'تهوية وجمع الثمار المتساقطة.',
+      Icons.brightness_5_outlined),
+  PlantInfo(
+      'الليمون',
+      'فواكه',
+      'أشجار معمّرة',
+      'موالح حساسة للصقيع والملوحة الزائدة.',
+      'ري منتظم خاصة وقت التزهير ونمو الثمرة.',
+      'تسميد متوازن وحديد عند الاصفرار.',
+      'يُقطف عند اكتمال الحجم وبدء الاصفرار.',
+      'تقرح الموالح ومالسيكو الليمون.',
+      'تقليم الأفرع المصابة وتعقيم الأدوات.',
+      Icons.brightness_5_outlined),
+  PlantInfo(
+      'الجريب فروت',
+      'فواكه',
+      'أشجار معمّرة',
+      'موالح كبيرة الثمار محبة للدفء.',
+      'ري منتظم وصرف جيد.',
+      'تسميد متوازن حسب العمر والتحليل.',
+      'يُقطف عند اكتمال الحجم والطعم.',
+      'تقرح الموالح والبقعة السوداء.',
+      'تهوية وجمع الثمار المتساقطة.',
+      Icons.brightness_5_outlined),
+  PlantInfo(
+      'البرسيم الحجازي',
+      'محاصيل حقلية',
+      'معمّر علفي',
+      'علف معمّر عميق الجذور يتحمل الجفاف النسبي بعد تأسيسه.',
+      'ري بعد الحشات بانتظام.',
+      'فوسفور وبوتاسيوم حسب التحليل.',
+      'يُحش عند بداية التزهير.',
+      'تبقع الأوراق والصدأ والمن.',
+      'حش في الموعد وصرف جيد.',
+      Icons.local_florist),
+  PlantInfo(
+      'السودان جراس',
+      'محاصيل حقلية',
+      'صيفي علفي',
+      'علف صيفي سريع النمو يتحمل الحرارة.',
+      'ري منتظم بعد كل حشة.',
+      'نيتروجين على دفعات حسب النمو.',
+      'يُحش قبل اشتداد الساق واكتمال الإزهار.',
+      'الأنثراكنوز والصدأ.',
+      'بذور سليمة وعدم الحش الجائر المتكرر.',
+      Icons.grass),
+  PlantInfo(
+      'الشمر',
+      'أعشاب عطرية وطبية',
+      'شتوي',
+      'نبات عطري للبذور والأوراق.',
+      'ري خفيف منتظم.',
+      'تسميد معتدل حسب التحليل.',
+      'تُحصد النورات عند بدء اصفرار البذور.',
+      'البياض الدقيقي وتبقع الأوراق.',
+      'تهوية وصرف جيد.',
+      Icons.eco_outlined),
+  PlantInfo(
+      'الينسون',
+      'أعشاب عطرية وطبية',
+      'شتوي',
+      'محصول بذور عطرية شتوي.',
+      'ري خفيف متباعد.',
+      'تسميد معتدل حسب التحليل.',
+      'يُحصد عند اصفرار النورات وقبل تناثر البذور.',
+      'صدأ الينسون والبياض الدقيقي.',
+      'بذور نظيفة ودورة زراعية.',
+      Icons.grain),
+  PlantInfo(
+      'الكركديه',
+      'أعشاب عطرية وطبية',
+      'صيفي',
+      'محصول صيفي تُستخدم سبلاته الحمراء في المشروبات.',
+      'ري منتظم في النمو وتقليله عند النضج.',
+      'تسميد معتدل حسب التحليل.',
+      'تُجمع الكؤوس بعد سقوط البتلات واكتمال احمرارها.',
+      'تبقع الأوراق والذبول والمن.',
+      'بذور سليمة وصرف جيد.',
+      Icons.local_florist),
+  PlantInfo(
+      'البابونج',
+      'أعشاب عطرية وطبية',
+      'شتوي',
+      'نبات طبي مزهر يفضل الجو المعتدل.',
+      'ري خفيف منتظم.',
+      'تسميد خفيف عند الحاجة.',
+      'تُجمع الأزهار عند اكتمال تفتحها صباحًا.',
+      'البياض الدقيقي والصدأ.',
+      'تهوية وحصاد متكرر نظيف.',
+      Icons.local_florist_outlined),
+  PlantInfo(
+      'القلقاس',
+      'خضر',
+      'صيفي',
+      'محصول درني يحتاج ماءً ورطوبة عالية نسبيًا.',
+      'ري متقارب دون ركود ماء طويل.',
+      'تسميد متوازن وبوتاسيوم لنمو الدرنات.',
+      'يُقلع عند اصفرار الأوراق واكتمال الدرنات.',
+      'لفحة الأوراق وعفن الدرنات.',
+      'تقاوي سليمة وصرف جيد عند النضج.',
+      Icons.eco),
+  PlantInfo(
+      'البطاطا الحلوة',
+      'خضر',
+      'صيفي',
+      'محصول جذري صيفي يفضل التربة الخفيفة.',
+      'ري منتظم وتقليله قبل الحصاد.',
+      'بوتاسيوم مهم، وتجنب النيتروجين الزائد.',
+      'تُقلع عند اكتمال حجم الجذور واصفرار المجموع الخضري.',
+      'تبقع الأوراق والعفن الأسود وسوسة البطاطا.',
+      'عقل سليمة ودورة زراعية وتغطية الجذور.',
+      Icons.egg_outlined),
+  PlantInfo(
+      'الخرشوف',
+      'خضر',
+      'شتوي',
+      'خضار شتوي كبير النبات تؤكل نوراته قبل التفتح.',
+      'ري منتظم خاصة عند تكوين النورات.',
+      'تسميد متوازن على دفعات.',
+      'يُحصد عند اكتمال النورة وقبل تفتح الحراشيف.',
+      'البياض الدقيقي وتبقع الأوراق والمن.',
+      'تهوية وإزالة الأوراق المصابة.',
+      Icons.local_florist_outlined),
 ];
 
 Future<void> addHistoryEvent(
@@ -1094,6 +1392,39 @@ String formatDate(String? value) {
   return '${date.day}/${date.month}/${date.year}';
 }
 
+String normalizeDigits(String value) {
+  const arabicIndic = '٠١٢٣٤٥٦٧٨٩';
+  const easternArabic = '۰۱۲۳۴۵۶۷۸۹';
+  final buffer = StringBuffer();
+  for (final rune in value.runes) {
+    final char = String.fromCharCode(rune);
+    final arabicIndex = arabicIndic.indexOf(char);
+    final easternIndex = easternArabic.indexOf(char);
+    if (arabicIndex >= 0) {
+      buffer.write(arabicIndex);
+    } else if (easternIndex >= 0) {
+      buffer.write(easternIndex);
+    } else if (char == '٫') {
+      buffer.write('.');
+    } else {
+      buffer.write(char);
+    }
+  }
+  return buffer.toString();
+}
+
+String normalizeArabicSearch(String value) {
+  return normalizeDigits(value)
+      .trim()
+      .toLowerCase()
+      .replaceAll(RegExp(r'[إأآ]'), 'ا')
+      .replaceAll('ة', 'ه')
+      .replaceAll('ى', 'ي')
+      .replaceAll('ؤ', 'و')
+      .replaceAll('ئ', 'ي')
+      .replaceAll(RegExp(r'[\u064B-\u065F\u0670]'), '');
+}
+
 class SupabaseService {
   bool get isConfigured => supabaseUrl.isNotEmpty && supabaseAnonKey.isNotEmpty;
 
@@ -1115,21 +1446,23 @@ class SupabaseService {
       throw const FormatException(
           'خدمة الحسابات غير مفعّلة بعد في هذه النسخة.');
     }
-    final response = await http.post(
-      Uri.parse('$supabaseUrl/auth/v1/signup'),
-      headers: _headers,
-      body: jsonEncode({
-        'phone': phone,
-        'password': password,
-        'data': {
-          'full_name': name,
-          'role': role,
-          'governorate': governorate,
-          'center': center,
-          'village': village,
-        },
-      }),
-    );
+    final response = await http
+        .post(
+          Uri.parse('$supabaseUrl/auth/v1/signup'),
+          headers: _headers,
+          body: jsonEncode({
+            'phone': phone,
+            'password': password,
+            'data': {
+              'full_name': name,
+              'role': role,
+              'governorate': governorate,
+              'center': center,
+              'village': village,
+            },
+          }),
+        )
+        .timeout(const Duration(seconds: 20));
     final data = _decode(response);
     final user = data['user'] as Map<String, dynamic>?;
     final session = data['session'] as Map<String, dynamic>?;
@@ -1157,11 +1490,13 @@ class SupabaseService {
       throw const FormatException(
           'خدمة الحسابات غير مفعّلة بعد في هذه النسخة.');
     }
-    final response = await http.post(
-      Uri.parse('$supabaseUrl/auth/v1/token?grant_type=password'),
-      headers: _headers,
-      body: jsonEncode({'phone': phone, 'password': password}),
-    );
+    final response = await http
+        .post(
+          Uri.parse('$supabaseUrl/auth/v1/token?grant_type=password'),
+          headers: _headers,
+          body: jsonEncode({'phone': phone, 'password': password}),
+        )
+        .timeout(const Duration(seconds: 20));
     return _decode(response);
   }
 
@@ -1175,23 +1510,25 @@ class SupabaseService {
     required String center,
     required String village,
   }) async {
-    final response = await http.post(
-      Uri.parse('$supabaseUrl/rest/v1/profiles'),
-      headers: {
-        ..._headers,
-        'Authorization': 'Bearer $token',
-        'Prefer': 'resolution=merge-duplicates',
-      },
-      body: jsonEncode({
-        'id': userId,
-        'full_name': name,
-        'phone': phone,
-        'role': role,
-        'governorate': governorate,
-        'center': center,
-        'village': village,
-      }),
-    );
+    final response = await http
+        .post(
+          Uri.parse('$supabaseUrl/rest/v1/profiles'),
+          headers: {
+            ..._headers,
+            'Authorization': 'Bearer $token',
+            'Prefer': 'resolution=merge-duplicates',
+          },
+          body: jsonEncode({
+            'id': userId,
+            'full_name': name,
+            'phone': phone,
+            'role': role,
+            'governorate': governorate,
+            'center': center,
+            'village': village,
+          }),
+        )
+        .timeout(const Duration(seconds: 20));
     if (response.statusCode >= 400) {
       throw const FormatException(
           'تم إنشاء الحساب، لكن تعذر حفظ بيانات الملف الشخصي.');
@@ -1199,12 +1536,22 @@ class SupabaseService {
   }
 
   Map<String, dynamic> _decode(http.Response response) {
-    final decoded = jsonDecode(response.body);
+    Object? decoded;
+    if (response.body.trim().isNotEmpty) {
+      try {
+        decoded = jsonDecode(response.body);
+      } catch (_) {
+        decoded = null;
+      }
+    }
     final data =
         decoded is Map<String, dynamic> ? decoded : <String, dynamic>{};
     if (response.statusCode >= 400) {
-      final message =
-          data['msg'] ?? data['message'] ?? data['error_description'];
+      final nested = data['error'];
+      final message = data['msg'] ??
+          data['message'] ??
+          data['error_description'] ??
+          (nested is Map ? nested['message'] : nested);
       throw FormatException(
           message?.toString() ?? 'تعذر الاتصال بخدمة الحسابات.');
     }
@@ -1221,8 +1568,14 @@ class Shell extends StatefulWidget {
 
 class _ShellState extends State<Shell> {
   int index = 0;
+  int farmTab = 0;
 
   void goTo(int value) => setState(() => index = value);
+
+  void goToFarm(int tab) => setState(() {
+        farmTab = tab;
+        index = 1;
+      });
 
   void openCalculator() {
     Navigator.of(context).push(
@@ -1234,12 +1587,25 @@ class _ShellState extends State<Shell> {
   Widget build(BuildContext context) {
     final pages = [
       HomePage(onNavigate: goTo, onCalculator: openCalculator),
-      FarmPage(onScan: () => goTo(2), onCalculator: openCalculator),
+      FarmPage(
+        key: ValueKey(farmTab),
+        initialTab: farmTab,
+        onScan: () => goTo(2),
+        onCalculator: openCalculator,
+      ),
       const ScanPage(),
       const AdvisorPage(),
-      ProfilePage(onNavigate: goTo, onCalculator: openCalculator),
+      ProfilePage(
+        onNavigate: goTo,
+        onHistory: () => goToFarm(2),
+        onCalculator: openCalculator,
+      ),
     ];
     final titles = ['حصاد', 'مزرعتي', 'فحص النبات', 'مستشار حصاد', 'حسابي'];
+    final keyboardOpen = MediaQuery.of(context).viewInsets.bottom > 0;
+    // Never let the camera button cover the advisor field, any keyboard, or
+    // page content: hide it while typing and reserve its protruding half.
+    final showCameraButton = index != 3 && !keyboardOpen;
     return Scaffold(
       appBar: AppBar(
         title: Row(
@@ -1254,19 +1620,26 @@ class _ShellState extends State<Shell> {
               child: const Icon(Icons.eco, color: Colors.white),
             ),
             const SizedBox(width: 10),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  titles[index],
-                  style: const TextStyle(
-                      fontSize: 21, fontWeight: FontWeight.w800),
-                ),
-                const Text(
-                  'دليلك الزراعي الذكي',
-                  style: TextStyle(fontSize: 12, color: muted, height: 1),
-                ),
-              ],
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Text(
+                    titles[index],
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                        fontSize: 21, fontWeight: FontWeight.w800),
+                  ),
+                  const Text(
+                    'دليلك الزراعي الذكي',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12, color: muted, height: 1),
+                  ),
+                ],
+              ),
             ),
           ],
         ),
@@ -1282,97 +1655,68 @@ class _ShellState extends State<Shell> {
           ),
         ],
       ),
-      body: IndexedStack(index: index, children: pages),
+      body: Padding(
+        padding: EdgeInsets.only(bottom: showCameraButton ? 36 : 0),
+        child: IndexedStack(index: index, children: pages),
+      ),
       floatingActionButtonLocation: FloatingActionButtonLocation.centerDocked,
       // Hide the camera button on the advisor page and while the keyboard is
       // open so it never covers the question field.
-      floatingActionButton:
-          index == 3 || MediaQuery.of(context).viewInsets.bottom > 0
-              ? null
-              : FloatingActionButton(
-                  onPressed: () => goTo(2),
-                  backgroundColor: green,
-                  foregroundColor: Colors.white,
-                  elevation: 5,
-                  shape: const CircleBorder(
-                      side: BorderSide(color: Colors.white, width: 4)),
-                  child: const Icon(Icons.camera_alt, size: 30),
-                ),
-      bottomNavigationBar: BottomAppBar(
-        color: Colors.white,
-        elevation: 10,
-        notchMargin: 8,
-        shape: const CircularNotchedRectangle(),
-        child: SizedBox(
-          height: 68,
-          child: Row(
-            children: [
-              _NavItem(
-                  icon: Icons.grid_view_rounded,
-                  label: 'الرئيسية',
-                  selected: index == 0,
-                  onTap: () => goTo(0)),
-              _NavItem(
-                  icon: Icons.agriculture_outlined,
-                  label: 'مزرعتي',
-                  selected: index == 1,
-                  onTap: () => goTo(1)),
-              const Expanded(child: SizedBox()),
-              _NavItem(
-                  icon: Icons.chat_bubble_outline,
-                  label: 'مستشار حصاد',
-                  selected: index == 3,
-                  onTap: () => goTo(3)),
-              _NavItem(
-                  icon: Icons.person_outline,
-                  label: 'حسابي',
-                  selected: index == 4,
-                  onTap: () => goTo(4)),
-            ],
+      floatingActionButton: showCameraButton
+          ? FloatingActionButton(
+              onPressed: () => goTo(2),
+              backgroundColor: green,
+              foregroundColor: Colors.white,
+              elevation: 6,
+              shape: const CircleBorder(
+                  side: BorderSide(color: Colors.white, width: 4)),
+              child: const Icon(Icons.camera_alt, size: 30),
+            )
+          : null,
+      bottomNavigationBar: BottomNavigationBar(
+        currentIndex: index,
+        onTap: goTo,
+        type: BottomNavigationBarType.fixed,
+        backgroundColor: Colors.white,
+        selectedItemColor: green,
+        unselectedItemColor: muted,
+        selectedFontSize: 12,
+        unselectedFontSize: 12,
+        selectedLabelStyle: const TextStyle(fontWeight: FontWeight.w900),
+        unselectedLabelStyle: const TextStyle(fontWeight: FontWeight.w700),
+        elevation: 12,
+        items: [
+          const BottomNavigationBarItem(
+            icon: Icon(Icons.home_outlined),
+            activeIcon: Icon(Icons.home),
+            label: 'الرئيسية',
           ),
-        ),
-      ),
-    );
-  }
-}
-
-class _NavItem extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-
-  const _NavItem({
-    required this.icon,
-    required this.label,
-    required this.selected,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final color = selected ? green : muted;
-    return Expanded(
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(18),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(icon, color: color, size: 25),
-            const SizedBox(height: 3),
-            Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: color,
-                fontSize: 12,
-                fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
-              ),
+          const BottomNavigationBarItem(
+            icon: Icon(Icons.agriculture_outlined),
+            activeIcon: Icon(Icons.agriculture),
+            label: 'مزرعتي',
+          ),
+          BottomNavigationBarItem(
+            // The floating camera button sits over this slot. When it is
+            // hidden for the keyboard/advisor, show the camera here instead.
+            icon: Icon(
+              Icons.camera_alt,
+              size: 30,
+              color: showCameraButton ? Colors.transparent : green,
             ),
-          ],
-        ),
+            label: 'افحص نباتك',
+          ),
+          const BottomNavigationBarItem(
+            icon: Icon(Icons.chat_bubble_outline),
+            activeIcon: Icon(Icons.chat_bubble),
+            label: 'مستشار حصاد',
+          ),
+          const BottomNavigationBarItem(
+            icon: Icon(Icons.person_outline),
+            activeIcon: Icon(Icons.person),
+            label: 'حسابي',
+          ),
+        ],
       ),
     );
   }
@@ -1434,80 +1778,204 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   String query = '';
+  bool weatherLoading = true;
+  String? weatherError;
+  double? temperature;
+  int? humidity;
+  double? windSpeed;
+  int? weatherCode;
+  String? weatherTime;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadWeather();
+  }
+
+  Future<void> _loadWeather() async {
+    if (mounted) {
+      setState(() {
+        weatherLoading = true;
+        weatherError = null;
+      });
+    }
+    try {
+      final uri = Uri.https('api.open-meteo.com', '/v1/forecast', {
+        // Minya city reference point; the card labels the location as Minya.
+        'latitude': '28.1099',
+        'longitude': '30.7503',
+        'current':
+            'temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m',
+        'timezone': 'Africa/Cairo',
+      });
+      final response = await http.get(uri).timeout(const Duration(seconds: 15));
+      if (response.statusCode != 200) {
+        throw const FormatException('weather request failed');
+      }
+      final decoded = jsonDecode(response.body);
+      final current =
+          decoded is Map<String, dynamic> ? decoded['current'] : null;
+      if (current is! Map<String, dynamic>) {
+        throw const FormatException('weather response missing current');
+      }
+      if (!mounted) return;
+      setState(() {
+        temperature = (current['temperature_2m'] as num?)?.toDouble();
+        humidity = (current['relative_humidity_2m'] as num?)?.round();
+        windSpeed = (current['wind_speed_10m'] as num?)?.toDouble();
+        weatherCode = (current['weather_code'] as num?)?.round();
+        weatherTime = current['time']?.toString();
+        weatherLoading = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        weatherLoading = false;
+        weatherError = 'تعذر تحديث طقس المنيا الآن. تأكد من الإنترنت.';
+      });
+    }
+  }
+
+  String get weatherDescription {
+    final code = weatherCode;
+    if (code == null) return 'حالة الطقس';
+    if (code == 0) return 'سماء صافية';
+    if (code <= 3) return 'غائم جزئيًا';
+    if (code == 45 || code == 48) return 'ضباب';
+    if (code >= 51 && code <= 57) return 'رذاذ';
+    if (code >= 61 && code <= 67) return 'مطر';
+    if (code >= 80 && code <= 82) return 'زخات مطر';
+    if (code >= 95) return 'عواصف رعدية';
+    return 'حالة الطقس';
+  }
 
   @override
   Widget build(BuildContext context) {
     final crops = cropInfos.where((crop) {
       return query.isEmpty ||
-          crop.name.contains(query) ||
-          crop.category.contains(query);
+          normalizeArabicSearch(crop.name).contains(query) ||
+          normalizeArabicSearch(crop.category).contains(query);
     }).toList();
     final diseases = diseaseInfos.where((disease) {
       return query.isEmpty ||
-          disease.name.contains(query) ||
-          disease.crops.contains(query);
+          normalizeArabicSearch(disease.name).contains(query) ||
+          normalizeArabicSearch(disease.crops).contains(query);
     }).toList();
 
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 36),
       children: [
-        _HeroCard(onScan: () => widget.onNavigate(2)),
+        _WeatherCard(
+          loading: weatherLoading,
+          error: weatherError,
+          temperature: temperature,
+          humidity: humidity,
+          windSpeed: windSpeed,
+          description: weatherDescription,
+          updatedAt: weatherTime,
+          onRefresh: _loadWeather,
+        ),
         const SizedBox(height: 16),
+        const SectionTitle('الخدمات الرئيسية'),
+        GridView.builder(
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          itemCount: 4,
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: MediaQuery.of(context).size.width >= 720 ? 4 : 2,
+            mainAxisSpacing: 14,
+            crossAxisSpacing: 14,
+            mainAxisExtent: 190,
+          ),
+          itemBuilder: (context, index) => [
+            _HomeFeatureCard(
+              asset: 'assets/icons/crops.png',
+              title: 'محاصيلي',
+              subtitle: 'مزارعك ومحاصيلك ومهامك',
+              onTap: () => widget.onNavigate(1),
+            ),
+            _HomeFeatureCard(
+              asset: 'assets/icons/irrigation.png',
+              title: 'جدول الري',
+              subtitle: 'مواعيد الري والعمليات',
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(builder: (_) => const FarmLogPage()),
+              ),
+            ),
+            _HomeFeatureCard(
+              asset: 'assets/icons/fertilizer.png',
+              title: 'التسميد',
+              subtitle: 'حاسبة الماء وNPK',
+              onTap: widget.onCalculator,
+            ),
+            _HomeFeatureCard(
+              asset: 'assets/icons/prices.png',
+              title: 'أسعار المحاصيل',
+              subtitle: 'متابعة الأسعار ومصادرها',
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => MarketPricesPage(
+                    onAdvisor: () {
+                      Navigator.of(context).pop();
+                      widget.onNavigate(3);
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ][index],
+        ),
+        const SizedBox(height: 16),
+        Wrap(
+          spacing: 10,
+          runSpacing: 10,
+          children: [
+            ActionChip(
+              avatar:
+                  const Icon(Icons.menu_book_outlined, color: green, size: 19),
+              label: const Text('مكتبة النباتات'),
+              backgroundColor: Colors.white,
+              side: const BorderSide(color: Color(0xFFDCE7DA)),
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(builder: (_) => const LibraryPage()),
+              ),
+            ),
+            ActionChip(
+              avatar: const Icon(Icons.support_agent, color: green, size: 19),
+              label: const Text('مستشار حصاد'),
+              backgroundColor: Colors.white,
+              side: const BorderSide(color: Color(0xFFDCE7DA)),
+              onPressed: () => widget.onNavigate(3),
+            ),
+            ActionChip(
+              avatar:
+                  const Icon(Icons.event_note_outlined, color: green, size: 19),
+              label: const Text('سجلّي الزراعي'),
+              backgroundColor: Colors.white,
+              side: const BorderSide(color: Color(0xFFDCE7DA)),
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(builder: (_) => const FarmLogPage()),
+              ),
+            ),
+            ActionChip(
+              avatar:
+                  const Icon(Icons.center_focus_strong, color: green, size: 19),
+              label: const Text('التعرف على النبات'),
+              backgroundColor: Colors.white,
+              side: const BorderSide(color: Color(0xFFDCE7DA)),
+              onPressed: () => widget.onNavigate(2),
+            ),
+          ],
+        ),
+        const SizedBox(height: 20),
         TextField(
-          onChanged: (value) => setState(() => query = value.trim()),
+          textInputAction: TextInputAction.search,
+          onChanged: (value) =>
+              setState(() => query = normalizeArabicSearch(value)),
           decoration: const InputDecoration(
             hintText: 'ابحث عن محصول أو مرض أو آفة',
             prefixIcon: Icon(Icons.search, color: green),
           ),
-        ),
-        const SizedBox(height: 24),
-        const SectionTitle('أدوات حصاد',
-            subtitle: 'كل ما يحتاجه المزارع في مكان واحد'),
-        GridView.count(
-          crossAxisCount: 3,
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          mainAxisSpacing: 12,
-          crossAxisSpacing: 12,
-          childAspectRatio: .82,
-          children: [
-            _ToolCard(
-                icon: Icons.center_focus_strong,
-                label: 'التعرف على النبات',
-                color: freshGreen,
-                onTap: () => widget.onNavigate(2)),
-            _ToolCard(
-                icon: Icons.menu_book_outlined,
-                label: 'مكتبة النباتات',
-                color: const Color(0xFFE53935),
-                onTap: () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                          builder: (_) => const LibraryPage()),
-                    )),
-            _ToolCard(
-                icon: Icons.water_drop,
-                label: 'حاسبة الري',
-                color: const Color(0xFF1E88E5),
-                onTap: widget.onCalculator),
-            _ToolCard(
-                icon: Icons.science_outlined,
-                label: 'حاسبة التسميد',
-                color: const Color(0xFF8E24AA),
-                onTap: widget.onCalculator),
-            _ToolCard(
-                icon: Icons.support_agent,
-                label: 'مستشار حصاد',
-                color: const Color(0xFF00897B),
-                onTap: () => widget.onNavigate(3)),
-            _ToolCard(
-                icon: Icons.event_note_outlined,
-                label: 'سجلّي الزراعي',
-                color: const Color(0xFFFB8C00),
-                onTap: () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                          builder: (_) => const FarmLogPage()),
-                    )),
-          ],
         ),
         const SizedBox(height: 26),
         const SectionTitle('محاصيل الموسم',
@@ -1583,87 +2051,211 @@ class _HomePageState extends State<HomePage> {
   }
 }
 
-class _HeroCard extends StatelessWidget {
-  final VoidCallback onScan;
+class _WeatherCard extends StatelessWidget {
+  final bool loading;
+  final String? error;
+  final double? temperature;
+  final int? humidity;
+  final double? windSpeed;
+  final String description;
+  final String? updatedAt;
+  final VoidCallback onRefresh;
 
-  const _HeroCard({required this.onScan});
+  const _WeatherCard({
+    required this.loading,
+    required this.error,
+    required this.temperature,
+    required this.humidity,
+    required this.windSpeed,
+    required this.description,
+    required this.updatedAt,
+    required this.onRefresh,
+  });
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          colors: [deepGreen, green, freshGreen],
-          begin: Alignment.topRight,
-          end: Alignment.bottomLeft,
-        ),
-        borderRadius: BorderRadius.circular(28),
-      ),
-      child: Stack(
-        children: [
-          const Positioned(
-            left: -18,
-            bottom: -28,
-            child: Icon(Icons.grass, size: 150, color: Color(0x22FFFFFF)),
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFFDCE7DA)),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x14000000),
+            blurRadius: 14,
+            offset: Offset(0, 5),
           ),
-          Column(
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Row(
-                children: [
-                  Icon(Icons.location_on_outlined, color: warmGold, size: 19),
-                  SizedBox(width: 5),
-                  Text('المنيا',
-                      style: TextStyle(
-                          color: Colors.white, fontWeight: FontWeight.bold)),
-                  Spacer(),
-                  Icon(Icons.wb_sunny_outlined, color: warmGold),
-                ],
-              ),
-              const SizedBox(height: 14),
-              const Text(
-                'اعرف نباتك،\nواحمِ محصولك',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 30,
-                  height: 1.25,
-                  fontWeight: FontWeight.w900,
+              ClipRRect(
+                borderRadius: BorderRadius.circular(16),
+                child: Image.asset(
+                  'assets/icons/weather.png',
+                  width: 64,
+                  height: 64,
+                  fit: BoxFit.cover,
                 ),
               ),
-              const SizedBox(height: 8),
-              const Text(
-                'صوّر أي نبات: محصول أو خضار أو فاكهة أو نبات زينة، واعرف اسمه وحالته وطريقة العناية به.',
-                style: TextStyle(color: Color(0xFFE8F5E9), height: 1.6),
-              ),
-              const SizedBox(height: 16),
-              FilledButton.icon(
-                onPressed: onScan,
-                style: FilledButton.styleFrom(
-                  backgroundColor: warmGold,
-                  foregroundColor: deepGreen,
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(Icons.location_on, color: green, size: 20),
+                        const SizedBox(width: 4),
+                        const Expanded(
+                          child: Text(
+                            'المنيا • طقس اليوم',
+                            style: TextStyle(
+                              fontSize: 17,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'تحديث الطقس',
+                          onPressed: loading ? null : onRefresh,
+                          icon: const Icon(Icons.refresh, color: green),
+                        ),
+                      ],
+                    ),
+                    if (loading)
+                      const Padding(
+                        padding: EdgeInsets.only(top: 10),
+                        child: Row(
+                          children: [
+                            SizedBox(
+                              width: 22,
+                              height: 22,
+                              child:
+                                  CircularProgressIndicator(strokeWidth: 2.5),
+                            ),
+                            SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                'جارٍ تحديث الطقس...',
+                                style: TextStyle(fontWeight: FontWeight.w800),
+                              ),
+                            ),
+                          ],
+                        ),
+                      )
+                    else if (error != null)
+                      Text(
+                        error!,
+                        style: const TextStyle(
+                          color: Color(0xFF9B2226),
+                          fontWeight: FontWeight.w800,
+                          height: 1.5,
+                        ),
+                      )
+                    else
+                      Wrap(
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 10,
+                        children: [
+                          Text(
+                            temperature == null
+                                ? '--°'
+                                : '${temperature!.round()}°',
+                            style: const TextStyle(
+                              color: green,
+                              fontSize: 38,
+                              height: 1,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                          Text(
+                            description,
+                            style: const TextStyle(
+                              fontSize: 17,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                        ],
+                      ),
+                  ],
                 ),
-                icon: const Icon(Icons.camera_alt),
-                label: const Text('تعرف على النبات وافحصه'),
               ),
             ],
           ),
+          if (!loading && error == null) ...[
+            const SizedBox(height: 14),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                _WeatherMetric(
+                  icon: Icons.water_drop_outlined,
+                  label:
+                      humidity == null ? 'الرطوبة --%' : 'الرطوبة $humidity%',
+                ),
+                _WeatherMetric(
+                  icon: Icons.air,
+                  label: windSpeed == null
+                      ? 'الرياح -- كم/س'
+                      : 'الرياح ${windSpeed!.round()} كم/س',
+                ),
+                _WeatherMetric(
+                  icon: Icons.schedule,
+                  label: updatedAt == null || updatedAt!.isEmpty
+                      ? 'المصدر: Open-Meteo'
+                      : 'Open-Meteo • ${updatedAt!.replaceFirst('T', ' ')}',
+                ),
+              ],
+            ),
+          ],
         ],
       ),
     );
   }
 }
 
-class _ToolCard extends StatelessWidget {
+class _WeatherMetric extends StatelessWidget {
   final IconData icon;
   final String label;
-  final Color color;
+
+  const _WeatherMetric({required this.icon, required this.label});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: const Color(0xFFEEF6EE),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, color: green, size: 19),
+          const SizedBox(width: 6),
+          Text(label, style: const TextStyle(fontWeight: FontWeight.w800)),
+        ],
+      ),
+    );
+  }
+}
+
+class _HomeFeatureCard extends StatelessWidget {
+  final String asset;
+  final String title;
+  final String subtitle;
   final VoidCallback onTap;
 
-  const _ToolCard({
-    required this.icon,
-    required this.label,
-    required this.color,
+  const _HomeFeatureCard({
+    required this.asset,
+    required this.title,
+    required this.subtitle,
     required this.onTap,
   });
 
@@ -1671,35 +2263,148 @@ class _ToolCard extends StatelessWidget {
   Widget build(BuildContext context) {
     return Material(
       color: Colors.white,
-      borderRadius: BorderRadius.circular(22),
+      borderRadius: BorderRadius.circular(16),
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(22),
+        borderRadius: BorderRadius.circular(16),
         child: Container(
-          padding: const EdgeInsets.all(10),
+          padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(22),
-            border: Border.all(color: const Color(0xFFE7EEE5)),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: const Color(0xFFDCE7DA)),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x12000000),
+                blurRadius: 12,
+                offset: Offset(0, 4),
+              ),
+            ],
           ),
           child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              CircleAvatar(
-                radius: 27,
-                backgroundColor: color.withOpacity(.13),
-                child: Icon(icon, color: color, size: 30),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(16),
+                child: Image.asset(asset,
+                    width: 72, height: 72, fit: BoxFit.cover),
               ),
-              const SizedBox(height: 10),
+              const Spacer(),
               Text(
-                label,
-                textAlign: TextAlign.center,
-                maxLines: 2,
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style:
-                    const TextStyle(fontWeight: FontWeight.w800, height: 1.25),
+                    const TextStyle(fontSize: 20, fontWeight: FontWeight.w900),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                subtitle,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: muted,
+                  fontSize: 13.5,
+                  height: 1.35,
+                  fontWeight: FontWeight.w700,
+                ),
               ),
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+class MarketPricesPage extends StatelessWidget {
+  final VoidCallback onAdvisor;
+
+  const MarketPricesPage({super.key, required this.onAdvisor});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('أسعار المحاصيل')),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
+        children: [
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(18),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(16),
+                    child: Image.asset(
+                      'assets/icons/prices.png',
+                      width: 76,
+                      height: 76,
+                      fit: BoxFit.cover,
+                    ),
+                  ),
+                  const SizedBox(width: 14),
+                  const Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'لا نعرض سعرًا بلا مصدر وتاريخ',
+                          style: TextStyle(
+                              fontSize: 20, fontWeight: FontWeight.w900),
+                        ),
+                        SizedBox(height: 6),
+                        Text(
+                          'ربط الأسعار اليومية بمصدر رسمي أو سوق موثوق لم يكتمل بعد، لذلك لا توجد أرقام تقديرية هنا حتى لا تضلّل قرار البيع.',
+                          style: TextStyle(
+                              color: muted,
+                              height: 1.65,
+                              fontWeight: FontWeight.w700),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 18),
+          const SectionTitle(
+            'محاصيل ستتم متابعتها',
+            subtitle:
+                'عند ربط المصدر سيظهر السعر والوحدة والسوق وتاريخ التحديث',
+          ),
+          for (final crop in cropInfos) ...[
+            Card(
+              child: ListTile(
+                leading: CircleAvatar(
+                  backgroundColor: const Color(0xFFEAF5EA),
+                  child: Icon(crop.icon, color: green),
+                ),
+                title: Text(crop.name,
+                    style: const TextStyle(fontWeight: FontWeight.w900)),
+                subtitle: Text('${crop.category} • ${crop.season}'),
+                trailing: const Text(
+                  'بانتظار المصدر',
+                  style: TextStyle(
+                      color: Color(0xFF9A7418), fontWeight: FontWeight.w900),
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+          ],
+          const SizedBox(height: 8),
+          FilledButton.icon(
+            onPressed: onAdvisor,
+            icon: const Icon(Icons.support_agent),
+            label: const Text('اسأل مستشار حصاد عن توقيت البيع'),
+          ),
+          const SizedBox(height: 12),
+          const Text(
+            'قبل البيع قارن السعر بنفس الوحدة والجودة ومكان التسليم، وخصم النقل والعمولة والفاقد. أي سعر من المستشار يحتاج تأكيدًا من السوق أو جهة رسمية في يوم البيع.',
+            style: TextStyle(height: 1.65, fontWeight: FontWeight.w700),
+          ),
+        ],
       ),
     );
   }
@@ -1724,13 +2429,13 @@ class _CropCard extends StatelessWidget {
           ),
         ),
       ),
-      borderRadius: BorderRadius.circular(24),
+      borderRadius: BorderRadius.circular(16),
       child: Container(
         width: 150,
         padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(
           gradient: LinearGradient(colors: crop.colors),
-          borderRadius: BorderRadius.circular(24),
+          borderRadius: BorderRadius.circular(16),
         ),
         child: Stack(
           children: [
@@ -1739,6 +2444,18 @@ class _CropCard extends StatelessWidget {
               top: -18,
               child:
                   CircleAvatar(radius: 48, backgroundColor: Color(0x22FFFFFF)),
+            ),
+            const Positioned.fill(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.all(Radius.circular(16)),
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [Colors.transparent, Color(0x99000000)],
+                  ),
+                ),
+              ),
             ),
             Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -1784,7 +2501,7 @@ class _DiseaseCard extends StatelessWidget {
           ),
         ),
       ),
-      borderRadius: BorderRadius.circular(22),
+      borderRadius: BorderRadius.circular(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1793,7 +2510,7 @@ class _DiseaseCard extends StatelessWidget {
               width: double.infinity,
               decoration: BoxDecoration(
                 gradient: LinearGradient(colors: disease.colors),
-                borderRadius: BorderRadius.circular(22),
+                borderRadius: BorderRadius.circular(16),
               ),
               child: Stack(
                 children: [
@@ -1899,7 +2616,7 @@ class DetailPage extends StatelessWidget {
             height: 220,
             decoration: BoxDecoration(
               gradient: LinearGradient(colors: colors),
-              borderRadius: BorderRadius.circular(28),
+              borderRadius: BorderRadius.circular(16),
             ),
             child: Center(child: Icon(icon, color: Colors.white, size: 110)),
           ),
@@ -1919,11 +2636,13 @@ class DetailPage extends StatelessWidget {
 }
 
 class FarmPage extends StatefulWidget {
+  final int initialTab;
   final VoidCallback onScan;
   final VoidCallback onCalculator;
 
   const FarmPage({
     super.key,
+    this.initialTab = 0,
     required this.onScan,
     required this.onCalculator,
   });
@@ -1933,7 +2652,7 @@ class FarmPage extends StatefulWidget {
 }
 
 class _FarmPageState extends State<FarmPage> {
-  int tab = 0;
+  late int tab = widget.initialTab;
   List<String> farms = [];
   List<String> tasks = [];
   List<String> scans = [];
@@ -2002,6 +2721,7 @@ class _FarmPageState extends State<FarmPage> {
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
         children: [
           SegmentedButton<int>(
+            showSelectedIcon: false,
             segments: const [
               ButtonSegment(
                   value: 0,
@@ -2112,18 +2832,18 @@ class _FarmPageState extends State<FarmPage> {
       if (tasks.isEmpty)
         const _EmptyCard(text: 'لا توجد مهام محفوظة بعد.')
       else
-        for (final task in tasks)
+        for (final entry in tasks.asMap().entries)
           Card(
             child: CheckboxListTile(
               value: false,
               onChanged: (_) async {
                 final prefs = await SharedPreferences.getInstance();
-                final updated = tasks.where((item) => item != task).toList();
+                final updated = [...tasks]..removeAt(entry.key);
                 await prefs.setStringList('tasks', updated);
-                await addHistoryEvent('task_done', 'إتمام مهمة', task);
+                await addHistoryEvent('task_done', 'إتمام مهمة', entry.value);
                 await _load();
               },
-              title: Text(task),
+              title: Text(entry.value),
               subtitle: const Text('اضغط عند إتمام المهمة لحفظها في السجل'),
             ),
           ),
@@ -2263,6 +2983,7 @@ class HistoryPage extends StatelessWidget {
     return Scaffold(
       appBar: AppBar(title: const Text('سجلّي الزراعي')),
       body: FarmPage(
+        initialTab: 2,
         onScan: () => Navigator.of(context).pop(),
         onCalculator: () => Navigator.of(context).push(
           MaterialPageRoute<void>(builder: (_) => const CalculatorPage()),
@@ -2429,13 +3150,21 @@ class _FarmLogPageState extends State<FarmLogPage> {
   }
 
   Future<void> _addCrop() async {
+    final areaText =
+        normalizeDigits(areaController.text).trim().replaceAll(',', '.');
+    final areaValue = double.tryParse(areaText);
+    if (areaValue == null || areaValue <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('اكتب مساحة صحيحة أكبر من صفر.')),
+      );
+      return;
+    }
     final plant = plantLibrary.firstWhere((p) => p.name == selectedPlant);
     final crop = <String, dynamic>{
       'id': DateTime.now().microsecondsSinceEpoch.toString(),
       'plant': plant.name,
       'category': plant.category,
-      'area':
-          areaController.text.trim().isEmpty ? '1' : areaController.text.trim(),
+      'area': areaText,
       'unit': unit,
       'plantingDate': plantingDate.toIso8601String(),
       'ops': _generateOps(plant, plantingDate),
@@ -2609,7 +3338,8 @@ class _FarmLogPageState extends State<FarmLogPage> {
                       for (final plant in plantLibrary)
                         DropdownMenuItem(
                           value: plant.name,
-                          child: Text('${plant.name} — ${plant.category}'),
+                          child: Text('${plant.name} — ${plant.category}',
+                              maxLines: 1, overflow: TextOverflow.ellipsis),
                         ),
                     ],
                     onChanged: (value) {
@@ -2619,38 +3349,29 @@ class _FarmLogPageState extends State<FarmLogPage> {
                     },
                   ),
                   const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: areaController,
-                          keyboardType: TextInputType.number,
-                          decoration:
-                              const InputDecoration(labelText: 'المساحة'),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: DropdownButtonFormField<String>(
-                          value: unit,
-                          decoration:
-                              const InputDecoration(labelText: 'الوحدة'),
-                          items: const [
-                            DropdownMenuItem(
-                                value: 'فدان', child: Text('فدان')),
-                            DropdownMenuItem(
-                                value: 'قيراط', child: Text('قيراط')),
-                            DropdownMenuItem(
-                                value: 'متر مربع', child: Text('متر مربع')),
-                            DropdownMenuItem(
-                                value: 'أصيص', child: Text('أصيص')),
-                          ],
-                          onChanged: (value) {
-                            if (value != null) setState(() => unit = value);
-                          },
-                        ),
-                      ),
+                  TextField(
+                    controller: areaController,
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    textDirection: TextDirection.ltr,
+                    textAlign: TextAlign.right,
+                    decoration: const InputDecoration(labelText: 'المساحة'),
+                  ),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String>(
+                    value: unit,
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: 'الوحدة'),
+                    items: const [
+                      DropdownMenuItem(value: 'فدان', child: Text('فدان')),
+                      DropdownMenuItem(value: 'قيراط', child: Text('قيراط')),
+                      DropdownMenuItem(
+                          value: 'متر مربع', child: Text('متر مربع')),
+                      DropdownMenuItem(value: 'أصيص', child: Text('أصيص')),
                     ],
+                    onChanged: (value) {
+                      if (value != null) setState(() => unit = value);
+                    },
                   ),
                   const SizedBox(height: 12),
                   OutlinedButton.icon(
@@ -2704,7 +3425,10 @@ class _FarmLogPageState extends State<FarmLogPage> {
                   children: [
                     Padding(
                       padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                      child: Row(
+                      child: Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
                           OutlinedButton.icon(
                             onPressed: () {
@@ -2722,13 +3446,11 @@ class _FarmLogPageState extends State<FarmLogPage> {
                             icon: const Icon(Icons.menu_book_outlined),
                             label: const Text('بطاقة المكتبة'),
                           ),
-                          const SizedBox(width: 8),
                           OutlinedButton.icon(
                             onPressed: () => _addCustomOp(crop),
                             icon: const Icon(Icons.add_task),
                             label: const Text('عملية'),
                           ),
-                          const Spacer(),
                           IconButton(
                             tooltip: 'حذف المحصول من السجل',
                             onPressed: () async {
@@ -2808,14 +3530,26 @@ class _LibraryPageState extends State<LibraryPage> {
     final plants = plantLibrary.where((plant) {
       final inCategory = category == 'الكل' || plant.category == category;
       final inQuery = query.isEmpty ||
-          plant.name.contains(query) ||
-          plant.category.contains(query) ||
-          plant.problems.contains(query);
+          normalizeArabicSearch(plant.name).contains(query) ||
+          normalizeArabicSearch(plant.category).contains(query) ||
+          normalizeArabicSearch(plant.problems).contains(query);
       return inCategory && inQuery;
     }).toList();
 
     return Scaffold(
-      appBar: AppBar(title: const Text('مكتبة النباتات')),
+      appBar: AppBar(
+        title: const Text('مكتبة النباتات'),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.copyright_outlined),
+            tooltip: 'مصادر الصور وتراخيصها',
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                  builder: (_) => const ImageCreditsPage()),
+            ),
+          ),
+        ],
+      ),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
         children: [
@@ -2825,7 +3559,9 @@ class _LibraryPageState extends State<LibraryPage> {
                 'محاصيل حقلية وخضر وفواكه ونباتات زينة وأعشاب — بيانات إرشادية عامة تختلف حسب التربة والصنف والطقس',
           ),
           TextField(
-            onChanged: (value) => setState(() => query = value.trim()),
+            textInputAction: TextInputAction.search,
+            onChanged: (value) =>
+                setState(() => query = normalizeArabicSearch(value)),
             decoration: const InputDecoration(
               hintText: 'ابحث باسم النبات أو المرض أو الآفة',
               prefixIcon: Icon(Icons.search, color: green),
@@ -2858,10 +3594,20 @@ class _LibraryPageState extends State<LibraryPage> {
             for (final plant in plants) ...[
               Card(
                 child: ListTile(
-                  leading: CircleAvatar(
-                    backgroundColor: const Color(0xFFEAF5EA),
-                    child: Icon(plant.icon, color: green),
-                  ),
+                  leading: imagesForPlant(plant.name).isEmpty
+                      ? CircleAvatar(
+                          backgroundColor: const Color(0xFFEAF5EA),
+                          child: Icon(plant.icon, color: green),
+                        )
+                      : ClipRRect(
+                          borderRadius: BorderRadius.circular(12),
+                          child: Image.memory(
+                            imagesForPlant(plant.name).first.bytes,
+                            width: 56,
+                            height: 56,
+                            fit: BoxFit.cover,
+                          ),
+                        ),
                   title: Text(plant.name,
                       style: const TextStyle(fontWeight: FontWeight.w900)),
                   subtitle: Text(
@@ -2930,6 +3676,56 @@ class PlantDetailPage extends StatelessWidget {
               ),
             ),
           ),
+          if (imagesForPlant(plant.name).isNotEmpty) ...[
+            const SizedBox(height: 14),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(16),
+              child: Image.memory(imagesForPlant(plant.name).first.bytes,
+                  height: 220, width: double.infinity, fit: BoxFit.cover),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              '${plant.name} — ${imagesForPlant(plant.name).first.condition} • ${imagesForPlant(plant.name).first.license}',
+              style: const TextStyle(color: muted, fontSize: 12),
+            ),
+            if (imagesForPlant(plant.name).length > 1) ...[
+              const SizedBox(height: 12),
+              const SectionTitle('صور الحالة والأمراض'),
+              const SizedBox(height: 8),
+              SizedBox(
+                height: 150,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  itemCount: imagesForPlant(plant.name).length - 1,
+                  separatorBuilder: (_, __) => const SizedBox(width: 10),
+                  itemBuilder: (context, i) {
+                    final img = imagesForPlant(plant.name)[i + 1];
+                    return SizedBox(
+                      width: 150,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(12),
+                            child: Image.memory(img.bytes,
+                                height: 110,
+                                width: 150,
+                                fit: BoxFit.cover),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(img.condition,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                  fontSize: 12, fontWeight: FontWeight.w700)),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ],
           const SizedBox(height: 14),
           for (final section in sections) ...[
             Card(
@@ -2959,7 +3755,7 @@ class PlantDetailPage extends StatelessWidget {
                     builder: (_) => FarmLogPage(initialPlant: plant.name)),
               ),
               icon: const Icon(Icons.event_note_outlined),
-              label: const Text('أضف إلى سجلّي الزراعي وولّد مواعيد عملياته'),
+              label: const Text('أضف إلى سجلّي وولّد المواعيد'),
             ),
           ),
           const SizedBox(height: 14),
@@ -2973,258 +3769,880 @@ class PlantDetailPage extends StatelessWidget {
   }
 }
 
-class ScanPage extends StatefulWidget {
-  const ScanPage({super.key});
+
+class ImageCreditsPage extends StatelessWidget {
+  const ImageCreditsPage({super.key});
 
   @override
-  State<ScanPage> createState() => _ScanState();
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('مصادر الصور وتراخيصها')),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
+        children: [
+          const SectionTitle(
+            'صور مكتبة النباتات',
+            subtitle:
+                'كل الصور من Wikimedia Commons بتراخيص مفتوحة، ومذكور تحت كل صورة مؤلفها وترخيصها كما هو موثق في مصدرها. الصور مضغوطة الحجم داخل التطبيق دون تغيير محتواها.',
+          ),
+          const SizedBox(height: 12),
+          for (final img in plantImages) ...[
+            Card(
+              child: ListTile(
+                leading: ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: Image.memory(img.bytes,
+                      width: 52, height: 52, fit: BoxFit.cover),
+                ),
+                title: Text('${img.plant} — ${img.condition}',
+                    style: const TextStyle(fontWeight: FontWeight.w800)),
+                subtitle: Text(
+                    'المؤلف: ${img.author}\nالمصدر: ${img.source} • الترخيص: ${img.license}'),
+                isThreeLine: true,
+              ),
+            ),
+            const SizedBox(height: 8),
+          ],
+        ],
+      ),
+    );
+  }
 }
 
-class _ScanState extends State<ScanPage> {
+typedef ScanPage = PlantScannerScreen;
+
+class GeminiPlantScannerService {
+  Future<Map<String, dynamic>> analyze(File image) async {
+    if (geminiKey.trim().isEmpty) {
+      throw GeminiException(
+        'مفتاح Gemini غير مضبوط في هذه النسخة. يلزم بناؤها بالمفتاح أو ربطها بخادم وسيط آمن قبل النشر.',
+      );
+    }
+    final bytes = await image.readAsBytes();
+    final lowerPath = image.path.toLowerCase();
+    final mime = lowerPath.endsWith('.png')
+        ? 'image/png'
+        : lowerPath.endsWith('.webp')
+            ? 'image/webp'
+            : lowerPath.endsWith('.heic')
+                ? 'image/heic'
+                : lowerPath.endsWith('.heif')
+                    ? 'image/heif'
+                    : 'image/jpeg';
+    const prompt =
+        'أنت خبير نباتات ومهندس زراعي يعرف نباتات مصر والمنطقة العربية. مهمتك الأولى التعرف على النبات نفسه من الصورة حتى لو كان سليمًا، وليس البحث عن مرض فقط. يشمل التعرف المحاصيل والخضر والفواكه ونباتات الزينة والأعشاب، سواء ظهر النبات كاملًا أو ورقة أو زهرة أو ثمرة أو جذر. أعد JSON فقط دون أي شرح، بالمفاتيح التالية وبالعربية البسيطة: crop_name اسم النبات بالعربي، is_healthy قيمة منطقية true أو false، disease_name اسم المرض أو الآفة أو "لا توجد إصابة ظاهرة"، severity واحدة فقط من: لا توجد، منخفضة، متوسطة، عالية، confidence رقم من 0 إلى 100 يمثل ثقة التعرف، treatment_steps مصفوفة من 3 إلى 5 خطوات علاج آمنة ومبسطة دون جرعات مبيدات محددة، prevention_tip نصيحة وقاية واحدة واضحة، plant_type نوع النبات، growth_stage مرحلة النمو أو غير واضحة، care طريقة العناية العامة، notes ملحوظة قصيرة عند عدم وضوح الصورة. إذا لم تكن الصورة نباتًا فاجعل crop_name "ليست صورة نبات" وis_healthy false وseverity متوسطة واذكر السبب في notes. لا تخترع اسمًا مؤكدًا عند الشك؛ اذكر أقرب احتمال واخفض confidence.';
+    final text = await geminiGenerate({
+      'contents': [
+        {
+          'parts': [
+            {'text': prompt},
+            {
+              'inline_data': {
+                'mime_type': mime,
+                'data': base64Encode(bytes),
+              },
+            },
+          ],
+        },
+      ],
+      'generationConfig': {'responseMimeType': 'application/json'},
+    });
+    return normalizeScanResult(text);
+  }
+
+  static Map<String, dynamic> normalizeScanResult(String text) {
+    var clean = text.replaceAll('```json', '').replaceAll('```', '').trim();
+    final start = clean.indexOf('{');
+    final end = clean.lastIndexOf('}');
+    if (start < 0 || end <= start) {
+      throw GeminiException(
+        'رجع Gemini بنتيجة غير منظمة. جرّب إعادة الفحص بصورة أوضح.',
+      );
+    }
+    clean = clean.substring(start, end + 1);
+    Object? decoded;
+    try {
+      decoded = jsonDecode(clean);
+    } catch (_) {
+      throw GeminiException(
+        'تعذر قراءة نتيجة الفحص. جرّب إعادة الفحص بصورة أوضح.',
+      );
+    }
+    if (decoded is! Map<String, dynamic>) {
+      throw GeminiException('رجع Gemini بنتيجة غير مفهومة. أعد الفحص.');
+    }
+    final raw = decoded;
+    String textValue(List<String> keys, String fallback) {
+      for (final key in keys) {
+        final value = raw[key]?.toString().trim() ?? '';
+        if (value.isNotEmpty && value != 'null') return value;
+      }
+      return fallback;
+    }
+
+    final cropName =
+        textValue(['crop_name', 'plant_name', 'crop'], 'نبات غير مؤكد');
+    final diseaseName = textValue(
+      ['disease_name', 'disease'],
+      'لا توجد إصابة ظاهرة',
+    );
+    final healthyRaw = raw['is_healthy'];
+    final isHealthy = healthyRaw is bool
+        ? healthyRaw
+        : healthyRaw?.toString().toLowerCase() == 'true' ||
+            diseaseName.contains('لا توجد');
+    var severity = textValue(['severity'], isHealthy ? 'لا توجد' : 'متوسطة');
+    if (isHealthy || diseaseName.contains('لا توجد')) {
+      severity = 'لا توجد';
+    } else if (severity.contains('عال') || severity.contains('شديد')) {
+      severity = 'عالية';
+    } else if (severity.contains('منخفض') || severity.contains('خفيف')) {
+      severity = 'منخفضة';
+    } else {
+      severity = 'متوسطة';
+    }
+    final confidenceRaw = raw['confidence'];
+    var confidence = confidenceRaw is num
+        ? confidenceRaw.toDouble()
+        : double.tryParse(
+              normalizeDigits(confidenceRaw?.toString() ?? '')
+                  .replaceAll('%', '')
+                  .trim(),
+            ) ??
+            0;
+    if (confidence > 0 && confidence <= 1) confidence *= 100;
+    confidence = confidence.clamp(0, 100).toDouble();
+
+    final stepsRaw = raw['treatment_steps'] ?? raw['treatment'];
+    final steps = <String>[];
+    if (stepsRaw is List) {
+      steps.addAll(
+        stepsRaw.map((e) => e.toString().trim()).where((e) => e.isNotEmpty),
+      );
+    } else if (stepsRaw != null) {
+      steps.addAll(
+        stepsRaw
+            .toString()
+            .split(RegExp(r'\n|؛|;'))
+            .map((e) => e.replaceFirst(RegExp(r'^\s*[-•\d.)]+\s*'), '').trim())
+            .where((e) => e.isNotEmpty),
+      );
+    }
+    if (steps.isEmpty) {
+      steps.add(isHealthy
+          ? 'استمر في الري والتسميد المعتدل وراقب النبات دوريًا.'
+          : 'اعزل الجزء المصاب وراجع مهندسًا زراعيًا قبل أي رش.');
+    }
+
+    return {
+      'crop_name': cropName,
+      'is_healthy': isHealthy,
+      'disease_name': diseaseName,
+      'severity': severity,
+      'confidence': confidence.round(),
+      'treatment_steps': steps.take(5).toList(),
+      'prevention_tip': textValue(
+        ['prevention_tip', 'prevention'],
+        'افحص ظهر الورقة دوريًا وحافظ على التهوية والصرف الجيد.',
+      ),
+      'plant_type': textValue(['plant_type'], 'غير محدد'),
+      'growth_stage': textValue(['growth_stage'], 'غير واضحة'),
+      'care': textValue(['care'], ''),
+      'notes': textValue(['notes'], ''),
+    };
+  }
+}
+
+class PlantScannerScreen extends StatefulWidget {
+  const PlantScannerScreen({super.key});
+
+  @override
+  State<PlantScannerScreen> createState() => _PlantScannerScreenState();
+}
+
+class _PlantScannerScreenState extends State<PlantScannerScreen> {
+  final _scanner = GeminiPlantScannerService();
+  final _speech = stt.SpeechToText();
+  final _noteController = TextEditingController();
   File? image;
   bool loading = false;
-  Map<String, dynamic>? result;
+  bool saved = false;
+  bool speechReady = false;
+  bool listening = false;
   String? error;
-  List<String> history = [];
+  String? speechMessage;
+  String? selectedLocale;
+  String _noteBeforeSpeech = '';
+  Map<String, dynamic>? result;
+  List<Map<String, dynamic>> reports = [];
 
   @override
   void initState() {
     super.initState();
-    _loadHistory();
+    _loadReports();
   }
 
-  Future<void> _loadHistory() async {
+  @override
+  void dispose() {
+    _speech.cancel();
+    _noteController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadReports() async {
     final prefs = await SharedPreferences.getInstance();
-    if (!mounted) return;
-    setState(() => history = prefs.getStringList('scans') ?? []);
+    final rawReports = prefs.getStringList('plant_scan_reports') ?? [];
+    final loaded = <Map<String, dynamic>>[];
+    for (final raw in rawReports) {
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map<String, dynamic>) loaded.add(decoded);
+      } catch (_) {
+        // Ignore one corrupted local report.
+      }
+    }
+    if (loaded.isEmpty) {
+      final old = prefs.getStringList('scans') ?? [];
+      loaded.addAll(old.map((item) => {'legacy': item}));
+    }
+    if (mounted) setState(() => reports = loaded);
   }
 
   Future<void> _pick(ImageSource source) async {
-    final picked = await ImagePicker().pickImage(
-      source: source,
-      imageQuality: 82,
-      maxWidth: 1600,
-    );
-    if (picked != null && mounted) {
+    if (loading) return;
+    try {
+      final picked = await ImagePicker().pickImage(
+        source: source,
+        imageQuality: 82,
+        maxWidth: 1600,
+      );
+      if (picked == null || !mounted) return;
       setState(() {
         image = File(picked.path);
         result = null;
         error = null;
+        saved = false;
+      });
+      await _scan();
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        error =
+            'تعذر فتح الكاميرا أو المعرض. راجع إذن الصور والكاميرا ثم حاول مرة أخرى.';
       });
     }
   }
 
   Future<void> _scan() async {
-    if (image == null) return;
-    if (geminiKey.isEmpty) {
-      setState(() {
-        error =
-            'مفتاح Gemini غير مضبوط في هذه النسخة. يلزم بناؤها بالمفتاح أو ربطها بخادم وسيط آمن قبل النشر.';
-      });
-      return;
-    }
+    if (image == null || loading) return;
     setState(() {
       loading = true;
       error = null;
+      saved = false;
     });
     try {
-      final bytes = await image!.readAsBytes();
-      final mime = image!.path.toLowerCase().endsWith('.png')
-          ? 'image/png'
-          : 'image/jpeg';
-      const prompt =
-          'أنت خبير نباتات ومهندس زراعي يعرف نباتات مصر والمنطقة العربية. مهمتك الأولى التعرف على النبات نفسه من الصورة حتى لو كان سليمًا تمامًا، وليس البحث عن مرض فقط. يشمل التعرف: المحاصيل الحقلية، والخضر، والفواكه وأشجار الفاكهة، ونباتات الزينة الداخلية والخارجية، والأعشاب العطرية والطبية، سواء ظهر النبات كاملًا أو ورقة أو زهرة أو ثمرة أو جذر منه. حلل الصورة وأعد JSON فقط بالمفاتيح التالية وكل القيم بالعربية البسيطة: is_plant هل الصورة لنبات أم لا (true أو false)، plant_name اسم النبات أو المحصول بالعربي، plant_type نوعه: محصول حقلي أو خضر أو فاكهة أو نبات زينة أو أعشاب عطرية وطبية أو غير ذلك، growth_stage مرحلة النمو الظاهرة إن أمكن (إنبات أو نمو خضري أو إزهار أو إثمار أو نضج أو غير واضحة)، health_status الحالة الصحية العامة (سليم أو مصاب أو مجهد أو غير واضحة)، disease اسم المرض أو الآفة إن وجدت أو لا توجد إصابة ظاهرة، severity درجة الخطورة أو لا توجد، confidence درجة الثقة في التعرف كنسبة مئوية، care طريقة العناية بالنبات من ري وإضاءة وتسميد بشكل عام دون جرعات محددة، treatment العلاج المقترح الآمن عند وجود إصابة دون جرعات مبيدات محددة أو لا يحتاج علاجًا، prevention نصائح الوقاية، notes ملحوظة قصيرة إن كانت الصورة غير واضحة أو تحتاج صورة أقرب للورقة أو الزهرة أو الثمرة. إن لم تكن الصورة نباتًا فاجعل is_plant تساوي false واذكر ذلك في plant_name وnotes بوضوح. لا تخترع اسمًا مؤكدًا عند الشك، واذكر أقرب احتمال مع خفض نسبة الثقة.';
-      final text = await geminiGenerate({
-        'contents': [
-          {
-            'parts': [
-              {'text': prompt},
-              {
-                'inline_data': {
-                  'mime_type': mime,
-                  'data': base64Encode(bytes),
-                },
-              },
-            ],
-          },
-        ],
-        'generationConfig': {'responseMimeType': 'application/json'},
-      });
-      final cleanText =
-          text.replaceAll('```json', '').replaceAll('```', '').trim();
-      final parsed = jsonDecode(cleanText) as Map<String, dynamic>;
-      final prefs = await SharedPreferences.getInstance();
-      final plantName =
-          (parsed['plant_name'] ?? parsed['crop'] ?? 'نبات').toString();
-      final item =
-          '${DateTime.now().toIso8601String()} | $plantName | ${parsed['health_status'] ?? ''} | ${parsed['disease'] ?? ''}';
-      history = [item, ...history].take(10).toList();
-      await prefs.setStringList('scans', history);
-      await addHistoryEvent(
-        'scan',
-        'تعرف وفحص $plantName',
-        '${parsed['plant_type'] ?? ''} — ${parsed['health_status'] ?? ''} — ${parsed['disease'] ?? ''}',
-      );
-      if (mounted) setState(() => result = parsed);
+      final parsed = await _scanner.analyze(image!);
+      if (!mounted) return;
+      setState(() => result = parsed);
+      await _showResultSheet();
     } on GeminiException catch (e) {
       if (mounted) setState(() => error = e.message);
+    } on SocketException {
+      if (mounted) {
+        setState(() => error =
+            'لا يوجد اتصال بالإنترنت. الفحص يحتاج إنترنت، لكن التقارير المحفوظة تعمل دون إنترنت.');
+      }
     } catch (_) {
       if (mounted) {
-        setState(() =>
-            error = 'تعذر إتمام الفحص. تأكد من الإنترنت ثم حاول مرة أخرى.');
+        setState(() => error =
+            'تعذر إتمام الفحص الآن. تأكد من الإنترنت ووضوح الصورة ثم أعد الفحص.');
       }
     } finally {
       if (mounted) setState(() => loading = false);
     }
   }
 
+  Future<void> _saveReport() async {
+    if (result == null || saved) return;
+    final report = <String, dynamic>{
+      ...result!,
+      'note': _noteController.text.trim(),
+      'image_path': image?.path ?? '',
+      'saved_at': DateTime.now().toIso8601String(),
+    };
+    final prefs = await SharedPreferences.getInstance();
+    final updated = [report, ...reports].take(50).toList();
+    await prefs.setStringList(
+      'plant_scan_reports',
+      updated.map(jsonEncode).toList(),
+    );
+    await addHistoryEvent(
+      'scan',
+      'حفظ تقرير ${report['crop_name']} في سجل الأرض',
+      '${report['disease_name']} — الخطورة ${report['severity']} — الثقة ${report['confidence']}%',
+    );
+    if (!mounted) return;
+    setState(() {
+      reports = updated;
+      saved = true;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+          content: Text('حُفظ التقرير في سجل الأرض على هذا الجهاز.')),
+    );
+  }
+
+  Future<void> _saveNoteOnly() async {
+    final note = _noteController.text.trim();
+    if (note.isEmpty) {
+      setState(() => speechMessage = 'اكتب ملاحظة أو سجلها بالميكروفون أولًا.');
+      return;
+    }
+    await addHistoryEvent('farmer_note', 'ملاحظة مزارع', note);
+    if (!mounted) return;
+    setState(() => speechMessage = 'حُفظت الملاحظة في سجل الأرض.');
+  }
+
+  String _speechErrorText(String code) {
+    if (code.contains('permission')) {
+      return 'إذن الميكروفون مرفوض. فعّله من إعدادات التطبيق ثم حاول مرة أخرى، أو اكتب الملاحظة يدويًا.';
+    }
+    if (code.contains('language')) {
+      return 'اللغة العربية المصرية غير متاحة على هذا الهاتف. نزّل حزمة العربية من إعدادات التعرف على الصوت أو اكتب الملاحظة يدويًا.';
+    }
+    if (code.contains('network')) {
+      return 'خدمة التعرف على الصوت تحتاج إنترنت على هذا الهاتف. تأكد من الشبكة أو اكتب الملاحظة يدويًا.';
+    }
+    if (code.contains('no_match') || code.contains('speech_timeout')) {
+      return 'لم أسمع كلامًا واضحًا. قرّب الهاتف وتكلم باللهجة المصرية ثم حاول مرة أخرى.';
+    }
+    if (code.contains('busy')) {
+      return 'خدمة الصوت مشغولة الآن. انتظر قليلًا ثم حاول مرة أخرى.';
+    }
+    return 'تعذر تشغيل التعرف على الصوت على هذا الهاتف. يمكنك كتابة الملاحظة يدويًا.';
+  }
+
+  Future<void> _toggleSpeech() async {
+    if (listening) {
+      await _speech.stop();
+      if (mounted) setState(() => listening = false);
+      return;
+    }
+    setState(() => speechMessage = null);
+    try {
+      if (!speechReady) {
+        speechReady = await _speech.initialize(
+          onError: (e) {
+            if (!mounted) return;
+            setState(() {
+              listening = false;
+              speechMessage = _speechErrorText(e.errorMsg);
+            });
+          },
+          onStatus: (status) {
+            if (!mounted) return;
+            if (status == 'done' || status == 'notListening') {
+              setState(() => listening = false);
+            }
+          },
+        ).timeout(const Duration(seconds: 12));
+      }
+      if (!speechReady) {
+        if (mounted) {
+          setState(() => speechMessage =
+              'خدمة التعرف على الصوت غير متاحة أو إذن الميكروفون مرفوض. يمكنك كتابة الملاحظة يدويًا.');
+        }
+        return;
+      }
+      final locales =
+          await _speech.locales().timeout(const Duration(seconds: 8));
+      String? chosen;
+      for (final locale in locales) {
+        final id = locale.localeId.replaceAll('-', '_');
+        if (id.toLowerCase() == 'ar_eg') chosen = locale.localeId;
+      }
+      chosen ??= locales
+          .where((l) => l.localeId.toLowerCase().startsWith('ar'))
+          .map((l) => l.localeId)
+          .firstOrNull;
+      if (chosen == null) {
+        if (mounted) {
+          setState(() => speechMessage =
+              'اللغة العربية غير مثبتة لخدمة الصوت على هذا الهاتف. نزّلها من إعدادات التعرف على الصوت أو اكتب الملاحظة يدويًا.');
+        }
+        return;
+      }
+      selectedLocale = chosen;
+      _noteBeforeSpeech = _noteController.text.trim();
+      setState(() {
+        listening = true;
+        speechMessage = chosen!.replaceAll('-', '_').toLowerCase() == 'ar_eg'
+            ? 'بسمعك باللهجة المصرية... اتكلم، واضغط الميكروفون للإيقاف.'
+            : 'العربية المصرية غير متاحة، فاستخدمت أقرب عربية متاحة على الهاتف.';
+      });
+      await _speech.listen(
+        onResult: (recognition) {
+          if (!mounted) return;
+          final words = recognition.recognizedWords.trim();
+          final combined =
+              [_noteBeforeSpeech, words].where((e) => e.isNotEmpty).join(' ');
+          _noteController.value = TextEditingValue(
+            text: combined,
+            selection: TextSelection.collapsed(offset: combined.length),
+          );
+          setState(() {
+            saved = false;
+            if (recognition.finalResult) listening = false;
+          });
+        },
+        listenOptions: stt.SpeechListenOptions(
+          localeId: chosen,
+          listenMode: stt.ListenMode.dictation,
+          partialResults: true,
+          cancelOnError: true,
+          listenFor: const Duration(seconds: 60),
+          pauseFor: const Duration(seconds: 8),
+        ),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        listening = false;
+        speechMessage =
+            'تعذر تشغيل الميكروفون. راجع الإذن وخدمة التعرف على الصوت، أو اكتب الملاحظة يدويًا.';
+      });
+    }
+  }
+
+  Future<void> _showResultSheet() async {
+    if (result == null || !mounted) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (sheetContext) {
+        return StatefulBuilder(
+          builder: (context, setSheetState) {
+            return DraggableScrollableSheet(
+              expand: false,
+              initialChildSize: .74,
+              minChildSize: .45,
+              maxChildSize: .94,
+              builder: (context, scrollController) {
+                return ListView(
+                  controller: scrollController,
+                  padding: const EdgeInsets.fromLTRB(18, 4, 18, 24),
+                  children: [
+                    _ScanResultContent(
+                      result: result!,
+                      note: _noteController.text.trim(),
+                      saved: saved,
+                      onSave: () async {
+                        await _saveReport();
+                        setSheetState(() {});
+                      },
+                      onRescan: () {
+                        Navigator.of(sheetContext).pop();
+                        _scan();
+                      },
+                    ),
+                  ],
+                );
+              },
+            );
+          },
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
+    final keyboardOpen = MediaQuery.of(context).viewInsets.bottom > 0;
+    return Stack(
       children: [
-        const SectionTitle(
-          'صوّر النبات للتعرف عليه وفحصه',
-          subtitle:
-              'محاصيل وخضر وفواكه ونباتات زينة وأعشاب — النبات كاملًا أو الورقة أو الزهرة أو الثمرة',
-        ),
-        Container(
-          height: 320,
-          decoration: BoxDecoration(
-            gradient: const LinearGradient(
-              colors: [Color(0xFFEAF5EA), Color(0xFFFFF4D6)],
-            ),
-            borderRadius: BorderRadius.circular(28),
-            border: Border.all(color: green.withOpacity(.18)),
-          ),
-          child: image == null
-              ? const Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      CircleAvatar(
-                        radius: 48,
-                        backgroundColor: Colors.white,
-                        child: Icon(Icons.eco, size: 54, color: green),
-                      ),
-                      SizedBox(height: 14),
-                      Text(
-                        'صوّر النبات أو الورقة أو الزهرة أو الثمرة بوضوح\nوتجنب الظل والاهتزاز',
-                        textAlign: TextAlign.center,
-                        style:
-                            TextStyle(fontWeight: FontWeight.bold, height: 1.6),
-                      ),
-                    ],
-                  ),
-                )
-              : ClipRRect(
-                  borderRadius: BorderRadius.circular(28),
-                  child: Image.file(image!, fit: BoxFit.cover),
-                ),
-        ),
-        const SizedBox(height: 14),
-        Row(
+        ListView(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 112),
           children: [
-            Expanded(
-              child: FilledButton.icon(
-                onPressed: () => _pick(ImageSource.camera),
-                icon: const Icon(Icons.camera_alt),
-                label: const Text('التقاط صورة'),
-              ),
+            const SectionTitle(
+              'صوّر النبات للتعرف عليه وفحصه',
+              subtitle:
+                  'محاصيل وخضر وفواكه ونباتات زينة وأعشاب — النبات كاملًا أو الورقة أو الزهرة أو الثمرة',
             ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: OutlinedButton.icon(
-                onPressed: () => _pick(ImageSource.gallery),
-                icon: const Icon(Icons.photo_library_outlined),
-                label: const Text('من المعرض'),
+            Container(
+              height: 240,
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(
+                  colors: [Color(0xFFEAF5EA), Color(0xFFFFF4D6)],
+                ),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: green.withOpacity(.18)),
               ),
+              child: image == null
+                  ? Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(16),
+                            child: Image.asset(
+                              'assets/icons/scan.png',
+                              width: 88,
+                              height: 88,
+                              fit: BoxFit.cover,
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          const Padding(
+                            padding: EdgeInsets.symmetric(horizontal: 16),
+                            child: Text(
+                              'صوّر النبات أو الورقة أو الزهرة أو الثمرة بوضوح\nوتجنب الظل والاهتزاز',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                  fontWeight: FontWeight.w900, height: 1.6),
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  : ClipRRect(
+                      borderRadius: BorderRadius.circular(16),
+                      child: Image.file(image!, fit: BoxFit.cover),
+                    ),
             ),
-          ],
-        ),
-        const SizedBox(height: 10),
-        FilledButton.icon(
-          onPressed: image == null || loading ? null : _scan,
-          style: FilledButton.styleFrom(
-              backgroundColor: gold, foregroundColor: deepGreen),
-          icon: loading
-              ? const SizedBox(
-                  width: 20,
-                  height: 20,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : const Icon(Icons.search),
-          label: Text(
-              loading ? 'جارٍ التعرف والفحص...' : 'تعرف على النبات وافحصه'),
-        ),
-        if (error != null)
-          Padding(
-            padding: const EdgeInsets.only(top: 12),
-            child: Card(
-              color: const Color(0xFFFFF1F1),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: loading ? null : () => _pick(ImageSource.camera),
+                    icon: const Icon(Icons.camera_alt),
+                    label: const Text('التقاط صورة'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed:
+                        loading ? null : () => _pick(ImageSource.gallery),
+                    icon: const Icon(Icons.photo_library_outlined),
+                    label: const Text('من المعرض'),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            FilledButton.icon(
+              onPressed: image == null || loading ? null : _scan,
+              style: FilledButton.styleFrom(
+                  backgroundColor: gold, foregroundColor: deepGreen),
+              icon: loading
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.refresh),
+              label: Text(loading
+                  ? 'جارٍ التعرف والفحص...'
+                  : result == null
+                      ? 'تعرف على النبات وافحصه'
+                      : 'إعادة الفحص'),
+            ),
+            const SizedBox(height: 16),
+            Card(
               child: Padding(
                 padding: const EdgeInsets.all(16),
-                child: Text(error!,
-                    style: const TextStyle(color: Color(0xFF9B2226))),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'ملاحظات المزارع',
+                      style:
+                          TextStyle(fontSize: 18, fontWeight: FontWeight.w900),
+                    ),
+                    const SizedBox(height: 6),
+                    const Text(
+                      'اكتب ملاحظة أو اضغط الميكروفون العائم وتكلم باللهجة المصرية.',
+                      style:
+                          TextStyle(color: muted, fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: _noteController,
+                      minLines: 2,
+                      maxLines: 4,
+                      onChanged: (_) => setState(() => saved = false),
+                      decoration: const InputDecoration(
+                        hintText: 'مثال: الاصفرار ظهر بعد الري من يومين...',
+                        prefixIcon: Icon(Icons.note_alt_outlined, color: green),
+                      ),
+                    ),
+                    if (speechMessage != null) ...[
+                      const SizedBox(height: 10),
+                      Text(
+                        speechMessage!,
+                        style: const TextStyle(
+                            color: Color(0xFF8A5A00),
+                            fontWeight: FontWeight.w800,
+                            height: 1.55),
+                      ),
+                    ],
+                    const SizedBox(height: 12),
+                    OutlinedButton.icon(
+                      onPressed: _saveNoteOnly,
+                      icon: const Icon(Icons.save_outlined),
+                      label: const Text('حفظ الملاحظة في سجل الأرض'),
+                    ),
+                  ],
+                ),
               ),
             ),
+            if (error != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: Card(
+                  color: const Color(0xFFFFF1F1),
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Text(error!,
+                        style: const TextStyle(
+                            color: Color(0xFF9B2226),
+                            fontWeight: FontWeight.w800,
+                            height: 1.6)),
+                  ),
+                ),
+              ),
+            if (result != null) ...[
+              const SizedBox(height: 16),
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(18),
+                  child: _ScanResultContent(
+                    result: result!,
+                    note: _noteController.text.trim(),
+                    saved: saved,
+                    onSave: _saveReport,
+                    onRescan: _scan,
+                  ),
+                ),
+              ),
+            ],
+            if (reports.isNotEmpty) ...[
+              const SizedBox(height: 22),
+              const SectionTitle('تقارير محفوظة في سجل الأرض',
+                  subtitle: 'متاحة على هذا الجهاز دون إنترنت'),
+              for (final report in reports.take(10))
+                Card(
+                  child: ListTile(
+                    leading: const Icon(Icons.assignment_turned_in_outlined,
+                        color: green),
+                    title: Text(
+                      report['legacy']?.toString() ??
+                          '${report['crop_name'] ?? 'نبات'} — ${report['disease_name'] ?? ''}',
+                      style: const TextStyle(fontWeight: FontWeight.w900),
+                    ),
+                    subtitle: Text(
+                      report['legacy'] != null
+                          ? 'تقرير محفوظ سابقًا'
+                          : 'الخطورة: ${report['severity'] ?? '-'} • الثقة: ${report['confidence'] ?? '-'}% • ${formatDate(report['saved_at']?.toString())}'
+                              '${(report['note'] ?? '').toString().isEmpty ? '' : '\n${report['note']}'}',
+                    ),
+                    isThreeLine: (report['note'] ?? '').toString().isNotEmpty,
+                  ),
+                ),
+            ],
+          ],
+        ),
+        if (!keyboardOpen)
+          PositionedDirectional(
+            end: 16,
+            bottom: 16,
+            child: FloatingActionButton(
+              heroTag: 'farmer-voice-note',
+              tooltip: listening ? 'إيقاف التسجيل' : 'تسجيل ملاحظة صوتية',
+              onPressed: _toggleSpeech,
+              backgroundColor: listening ? const Color(0xFFB3261E) : gold,
+              foregroundColor: listening ? Colors.white : deepGreen,
+              child: Icon(listening ? Icons.stop : Icons.mic, size: 28),
+            ),
           ),
-        if (result != null) ...[
-          const SizedBox(height: 16),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(18),
+      ],
+    );
+  }
+}
+
+class _ScanResultContent extends StatelessWidget {
+  final Map<String, dynamic> result;
+  final String note;
+  final bool saved;
+  final Future<void> Function() onSave;
+  final VoidCallback onRescan;
+
+  const _ScanResultContent({
+    required this.result,
+    required this.note,
+    required this.saved,
+    required this.onSave,
+    required this.onRescan,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final steps = (result['treatment_steps'] as List? ?? [])
+        .map((e) => e.toString())
+        .toList();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  const Text('النبات',
+                      style:
+                          TextStyle(color: muted, fontWeight: FontWeight.w800)),
                   Text(
-                    'النبات: ${result!['plant_name'] ?? result!['crop'] ?? '-'}',
+                    '${result['crop_name'] ?? '-'}',
                     style: const TextStyle(
-                        fontSize: 20,
+                        fontSize: 26,
                         fontWeight: FontWeight.w900,
                         color: green),
                   ),
-                  const SizedBox(height: 8),
-                  _ResultLine('نوع النبات', '${result!['plant_type'] ?? '-'}'),
-                  _ResultLine(
-                      'مرحلة النمو', '${result!['growth_stage'] ?? '-'}'),
-                  _ResultLine(
-                      'الحالة الصحية', '${result!['health_status'] ?? '-'}'),
-                  _ResultLine('المرض أو الآفة', '${result!['disease'] ?? '-'}'),
-                  _ResultLine('درجة الخطورة', '${result!['severity'] ?? '-'}'),
-                  _ResultLine('درجة الثقة في التعرف',
-                      '${result!['confidence'] ?? '-'}'),
-                  const Divider(height: 28),
-                  _ResultLine('العناية بالنبات', '${result!['care'] ?? '-'}'),
-                  _ResultLine(
-                      'العلاج المقترح', '${result!['treatment'] ?? '-'}'),
-                  _ResultLine(
-                      'نصائح الوقاية', '${result!['prevention'] ?? '-'}'),
-                  if ((result!['notes'] ?? '').toString().trim().isNotEmpty)
-                    _ResultLine('ملحوظة', '${result!['notes']}'),
-                  const SizedBox(height: 8),
-                  const Text(
-                    'التعرف والتشخيص استرشاديان، أكّدهما مع مهندس زراعي قبل الرش أو تغيير العناية.',
-                    style: TextStyle(fontWeight: FontWeight.w800),
+                  Text(
+                    '${result['plant_type'] ?? ''} • ${result['growth_stage'] ?? ''}',
+                    style: const TextStyle(
+                        color: muted, fontWeight: FontWeight.w700),
                   ),
                 ],
               ),
             ),
-          ),
-        ],
-        if (history.isNotEmpty) ...[
-          const SizedBox(height: 22),
-          const SectionTitle('آخر الفحوصات',
-              subtitle: 'محفوظة على الجهاز وتعمل دون إنترنت'),
-          for (final item in history)
-            Card(
-              child: ListTile(
-                leading: const Icon(Icons.history, color: gold),
-                title: Text(item),
-              ),
+            const SizedBox(width: 10),
+            _SeverityBadge(
+              severity: '${result['severity'] ?? 'متوسطة'}',
+              isHealthy: result['is_healthy'] == true,
             ),
-        ],
+          ],
+        ),
+        const SizedBox(height: 16),
+        _ResultLine(
+            'الحالة', result['is_healthy'] == true ? 'سليم' : 'يحتاج متابعة'),
+        _ResultLine('المرض أو الآفة', '${result['disease_name'] ?? '-'}'),
+        _ResultLine('درجة الخطورة', '${result['severity'] ?? '-'}'),
+        _ResultLine('درجة الثقة في التعرف', '${result['confidence'] ?? '-'}%'),
+        const Divider(height: 28),
+        const Text('خطوات العلاج المبسطة',
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900)),
+        const SizedBox(height: 10),
+        for (var i = 0; i < steps.length; i++)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                CircleAvatar(
+                  radius: 15,
+                  backgroundColor: const Color(0xFFEAF5EA),
+                  child: Text('${i + 1}',
+                      style: const TextStyle(
+                          color: green, fontWeight: FontWeight.w900)),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(steps[i],
+                      style: const TextStyle(
+                          height: 1.6, fontWeight: FontWeight.w700)),
+                ),
+              ],
+            ),
+          ),
+        const SizedBox(height: 4),
+        _ResultLine('نصيحة الوقاية', '${result['prevention_tip'] ?? '-'}'),
+        if ((result['care'] ?? '').toString().trim().isNotEmpty)
+          _ResultLine('العناية بالنبات', '${result['care']}'),
+        if ((result['notes'] ?? '').toString().trim().isNotEmpty)
+          _ResultLine('ملحوظة الفحص', '${result['notes']}'),
+        if (note.isNotEmpty) _ResultLine('ملاحظة المزارع', note),
+        const SizedBox(height: 8),
+        const Text(
+          'التعرف والتشخيص استرشاديان، أكّدهما مع مهندس زراعي قبل الرش أو تغيير العناية.',
+          style: TextStyle(fontWeight: FontWeight.w900, height: 1.55),
+        ),
+        const SizedBox(height: 16),
+        SizedBox(
+          width: double.infinity,
+          child: FilledButton.icon(
+            onPressed: saved ? null : onSave,
+            icon: Icon(saved ? Icons.check_circle : Icons.save_outlined),
+            label: Text(saved ? 'محفوظ في سجل الأرض' : 'حفظ في سجل الأرض'),
+          ),
+        ),
+        const SizedBox(height: 10),
+        SizedBox(
+          width: double.infinity,
+          child: OutlinedButton.icon(
+            onPressed: onRescan,
+            icon: const Icon(Icons.refresh),
+            label: const Text('إعادة الفحص'),
+          ),
+        ),
       ],
+    );
+  }
+}
+
+class _SeverityBadge extends StatelessWidget {
+  final String severity;
+  final bool isHealthy;
+
+  const _SeverityBadge({required this.severity, required this.isHealthy});
+
+  @override
+  Widget build(BuildContext context) {
+    final high = severity.contains('عال');
+    final medium = severity.contains('متوسط') || severity.contains('منخفض');
+    final background = isHealthy || severity.contains('لا توجد')
+        ? const Color(0xFFE3F4E5)
+        : high
+            ? const Color(0xFFFFE3E0)
+            : const Color(0xFFFFF0D6);
+    final foreground = isHealthy || severity.contains('لا توجد')
+        ? green
+        : high
+            ? const Color(0xFF9B2226)
+            : const Color(0xFF8A5A00);
+    final label = isHealthy ? 'سليم' : 'خطورة $severity';
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      decoration: BoxDecoration(
+        color: background,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: foreground.withOpacity(.35)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            isHealthy
+                ? Icons.check_circle
+                : medium
+                    ? Icons.warning_amber
+                    : Icons.error_outline,
+            color: foreground,
+            size: 18,
+          ),
+          const SizedBox(width: 5),
+          Text(label,
+              style: TextStyle(color: foreground, fontWeight: FontWeight.w900)),
+        ],
+      ),
     );
   }
 }
@@ -3245,7 +4663,7 @@ class _ResultLine extends StatelessWidget {
           children: [
             TextSpan(
                 text: '$label: ',
-                style: const TextStyle(fontWeight: FontWeight.w800)),
+                style: const TextStyle(fontWeight: FontWeight.w900)),
             TextSpan(text: value),
           ],
         ),
@@ -3315,10 +4733,24 @@ class _CalculatorState extends State<CalculatorPage> {
   }
 
   Future<void> _calc() async {
-    var feddan = double.tryParse(area.text) ?? 0;
+    final areaValue =
+        double.tryParse(normalizeDigits(area.text).trim().replaceAll(',', '.'));
+    final parsedAge = int.tryParse(normalizeDigits(age.text).trim());
+    if (areaValue == null ||
+        areaValue <= 0 ||
+        parsedAge == null ||
+        parsedAge < 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('اكتب مساحة أكبر من صفر وعمر نبات صحيحًا بالأيام.'),
+        ),
+      );
+      return;
+    }
+    var feddan = areaValue;
     if (unit == 'قيراط') feddan /= 24;
     if (unit == 'هكتار') feddan *= 2.381;
-    final ageDays = int.tryParse(age.text) ?? 0;
+    final ageDays = parsedAge;
     final ratio = crop.days == 0 ? 0 : ageDays / crop.days;
     final growth = ratio < .2
         ? .65
@@ -3396,7 +4828,10 @@ class _CalculatorState extends State<CalculatorPage> {
                       Expanded(
                         child: TextField(
                           controller: area,
-                          keyboardType: TextInputType.number,
+                          keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true),
+                          textDirection: TextDirection.ltr,
+                          textAlign: TextAlign.right,
                           decoration:
                               const InputDecoration(labelText: 'مساحة الأرض'),
                         ),
@@ -3420,6 +4855,8 @@ class _CalculatorState extends State<CalculatorPage> {
                   TextField(
                     controller: age,
                     keyboardType: TextInputType.number,
+                    textDirection: TextDirection.ltr,
+                    textAlign: TextAlign.right,
                     decoration:
                         const InputDecoration(labelText: 'عمر النبات بالأيام'),
                   ),
@@ -3549,15 +4986,23 @@ class _AdvisorState extends State<AdvisorPage> {
     final prefs = await SharedPreferences.getInstance();
     final saved = prefs.getStringList('advisor_messages') ?? [];
     if (saved.isEmpty || !mounted) return;
-    setState(() {
-      messages = saved.map((raw) {
-        final decoded = jsonDecode(raw) as Map<String, dynamic>;
-        return {
-          'role': decoded['role']?.toString() ?? 'advisor',
-          'text': decoded['text']?.toString() ?? '',
-        };
-      }).toList();
-    });
+    final loaded = <Map<String, String>>[];
+    for (final raw in saved) {
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map<String, dynamic>) {
+          loaded.add({
+            'role': decoded['role']?.toString() ?? 'advisor',
+            'text': decoded['text']?.toString() ?? '',
+          });
+        }
+      } catch (_) {
+        // Ignore one corrupted saved message instead of breaking the advisor.
+      }
+    }
+    if (loaded.isNotEmpty && mounted) {
+      setState(() => messages = loaded);
+    }
   }
 
   Future<void> _save() async {
@@ -3707,7 +5152,7 @@ class _AdvisorState extends State<AdvisorPage> {
                   padding: const EdgeInsets.only(left: 8),
                   child: ActionChip(
                     label: Text(preset),
-                    onPressed: () => ask(preset),
+                    onPressed: loading ? null : () => ask(preset),
                   ),
                 ),
             ],
@@ -3733,7 +5178,10 @@ class _AdvisorState extends State<AdvisorPage> {
                 alignment:
                     farmer ? Alignment.centerLeft : Alignment.centerRight,
                 child: Container(
-                  constraints: const BoxConstraints(maxWidth: 330),
+                  constraints: BoxConstraints(
+                    maxWidth: (MediaQuery.of(context).size.width * .82)
+                        .clamp(220.0, 330.0),
+                  ),
                   margin: const EdgeInsets.only(bottom: 10),
                   padding: const EdgeInsets.all(14),
                   decoration: BoxDecoration(
@@ -3771,9 +5219,14 @@ class _AdvisorState extends State<AdvisorPage> {
                 ),
               ),
               const SizedBox(width: 8),
-              FilledButton(
+              FilledButton.icon(
                 onPressed: loading ? null : () => ask(),
-                child: const Text('اسأل'),
+                style: FilledButton.styleFrom(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+                ),
+                icon: const Icon(Icons.send, size: 19),
+                label: const Text('اسأل'),
               ),
             ],
           ),
@@ -3785,11 +5238,13 @@ class _AdvisorState extends State<AdvisorPage> {
 
 class ProfilePage extends StatefulWidget {
   final ValueChanged<int> onNavigate;
+  final VoidCallback onHistory;
   final VoidCallback onCalculator;
 
   const ProfilePage({
     super.key,
     required this.onNavigate,
+    required this.onHistory,
     required this.onCalculator,
   });
 
@@ -3896,7 +5351,7 @@ class _ProfilePageState extends State<ProfilePage> {
                 icon: Icons.history,
                 title: 'سجلّي الزراعي',
                 subtitle: 'الفحوصات والجداول والمهام السابقة',
-                onTap: () => widget.onNavigate(1),
+                onTap: widget.onHistory,
               ),
               _SettingsTile(
                 icon: Icons.water_drop_outlined,
@@ -4021,9 +5476,16 @@ class _AuthPageState extends State<AuthPage> {
   }
 
   String get normalizedPhone {
-    var value = phone.text.replaceAll(RegExp(r'[^0-9+]'), '');
-    if (value.startsWith('0')) value = '+2$value';
-    if (!value.startsWith('+')) value = '+$value';
+    var value = normalizeDigits(phone.text).replaceAll(RegExp(r'[^0-9+]'), '');
+    if (value.startsWith('0020')) {
+      value = '+${value.substring(2)}';
+    } else if (value.startsWith('20') && value.length >= 12) {
+      value = '+$value';
+    } else if (value.startsWith('0')) {
+      value = '+2$value';
+    } else if (!value.startsWith('+')) {
+      value = '+$value';
+    }
     return value;
   }
 
@@ -4061,9 +5523,13 @@ class _AuthPageState extends State<AuthPage> {
               password: password.text,
             );
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString('profile_name', name.text.trim());
+      if (name.text.trim().isNotEmpty) {
+        await prefs.setString('profile_name', name.text.trim());
+      }
       await prefs.setString('profile_phone', normalizedPhone);
-      final user = data['user'] as Map<String, dynamic>?;
+      final user = data['user'] is Map<String, dynamic>
+          ? data['user'] as Map<String, dynamic>
+          : null;
       if (user?['id'] != null) {
         await prefs.setString('profile_id', user!['id'].toString());
       }
@@ -4073,8 +5539,13 @@ class _AuthPageState extends State<AuthPage> {
         normalizedPhone,
       );
       if (!mounted) return;
-      setState(() => message =
-          signup ? 'تم إنشاء الحساب بنجاح.' : 'تم تسجيل الدخول بنجاح.');
+      final hasSession = data['session'] is Map<String, dynamic> ||
+          data['access_token'] != null;
+      setState(() => message = signup
+          ? hasSession
+              ? 'تم إنشاء الحساب بنجاح.'
+              : 'تم إنشاء الحساب، لكن يلزم تأكيد رقم الموبايل قبل تسجيل الدخول وحفظ الملف الشخصي.'
+          : 'تم تسجيل الدخول بنجاح.');
     } on FormatException catch (error) {
       if (mounted) setState(() => message = error.message);
     } catch (_) {
@@ -4099,7 +5570,7 @@ class _AuthPageState extends State<AuthPage> {
             padding: const EdgeInsets.all(22),
             decoration: BoxDecoration(
               gradient: const LinearGradient(colors: [deepGreen, freshGreen]),
-              borderRadius: BorderRadius.circular(28),
+              borderRadius: BorderRadius.circular(16),
             ),
             child: const Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -4154,13 +5625,16 @@ class _AuthPageState extends State<AuthPage> {
                 TextFormField(
                   controller: phone,
                   keyboardType: TextInputType.phone,
+                  textDirection: TextDirection.ltr,
+                  textAlign: TextAlign.right,
                   decoration: const InputDecoration(
                     labelText: 'رقم الموبايل',
                     hintText: '01000000000',
                     prefixIcon: Icon(Icons.phone_outlined),
                   ),
                   validator: (value) {
-                    final digits = (value ?? '').replaceAll(RegExp(r'\D'), '');
+                    final digits = normalizeDigits(value ?? '')
+                        .replaceAll(RegExp(r'\D'), '');
                     return digits.length < 10 ? 'اكتب رقم موبايل صحيحًا' : null;
                   },
                 ),
@@ -4168,6 +5642,8 @@ class _AuthPageState extends State<AuthPage> {
                 TextFormField(
                   controller: password,
                   obscureText: true,
+                  textDirection: TextDirection.ltr,
+                  textAlign: TextAlign.right,
                   decoration: const InputDecoration(
                     labelText: 'كلمة المرور',
                     prefixIcon: Icon(Icons.lock_outline),
@@ -4226,7 +5702,7 @@ class _AuthPageState extends State<AuthPage> {
                             height: 20,
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
-                        : const Icon(Icons.arrow_forward),
+                        : const Icon(Icons.login),
                     label: Text(signup ? 'إنشاء الحساب' : 'تسجيل الدخول'),
                   ),
                 ),
