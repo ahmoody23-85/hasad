@@ -2614,17 +2614,9 @@ class _HomePageState extends State<HomePage> {
       child: ListView(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 40),
         children: [
-          _WeatherCard(
-            loading: weatherLoading,
-            error: weatherError,
-            temperature: temperature,
-            humidity: humidity,
-            windSpeed: windSpeed,
-            description: weatherDescription,
-            updatedAt: weatherTime,
-            forecast: forecast,
-            onRefresh: _loadWeather,
-          ),
+          // الفكرة الأساسية أولًا: البحث بالصورة على قمة الواجهة،
+          // والطقس ودرجات الحرارة في موضع ثانوي أسفل.
+          _ScanHeroCard(onScan: () => widget.onNavigate(2)),
           const SizedBox(height: 16),
           Container(
             decoration: _raised3D(radius: 18),
@@ -2694,6 +2686,19 @@ class _HomePageState extends State<HomePage> {
             onWaterTap: () => Navigator.of(context).push(
               MaterialPageRoute<void>(builder: (_) => const FarmLogPage()),
             ),
+          ),
+          const SizedBox(height: 18),
+          _WeatherCard(
+            compact: true,
+            loading: weatherLoading,
+            error: weatherError,
+            temperature: temperature,
+            humidity: humidity,
+            windSpeed: windSpeed,
+            description: weatherDescription,
+            updatedAt: weatherTime,
+            forecast: forecast,
+            onRefresh: _loadWeather,
           ),
           const SizedBox(height: 24),
           _HomeGroup(
@@ -2902,6 +2907,143 @@ class _HomePageState extends State<HomePage> {
           ),
         ],
       ),
+    );
+  }
+}
+
+
+/// قسم الفحص بالصورة البارز على قمة الواجهة: الفكرة الأساسية للتطبيق.
+class _ScanHeroCard extends StatelessWidget {
+  final VoidCallback onScan;
+  const _ScanHeroCard({required this.onScan});
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      children: [
+        Positioned.fill(
+          top: 6,
+          left: 5,
+          right: -5,
+          bottom: -6,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: const LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [warmGold, green],
+              ),
+              borderRadius: BorderRadius.circular(24),
+            ),
+          ),
+        ),
+        Container(
+          padding: const EdgeInsets.fromLTRB(16, 18, 16, 16),
+          decoration: _raised3D(
+            radius: 24,
+            gradient: const LinearGradient(
+              begin: Alignment.topRight,
+              end: Alignment.bottomLeft,
+              colors: [Colors.white, Color(0xFFF1F7EC)],
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 64,
+                    height: 64,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      gradient: const LinearGradient(
+                        begin: Alignment.topRight,
+                        end: Alignment.bottomLeft,
+                        colors: [Color(0xFFFFF3C4), Color(0xFFDCEEDC)],
+                      ),
+                      border: Border.all(color: warmGold.withOpacity(.8)),
+                      boxShadow: const [
+                        BoxShadow(
+                            color: Color(0x55000000),
+                            blurRadius: 10,
+                            offset: Offset(0, 6)),
+                      ],
+                    ),
+                    child: const Icon(Icons.center_focus_strong,
+                        color: green, size: 34),
+                  ),
+                  const SizedBox(width: 14),
+                  const Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'ابحث بالصورة',
+                          style: TextStyle(
+                            fontSize: 24,
+                            height: 1.25,
+                            fontWeight: FontWeight.w900,
+                            color: ink,
+                          ),
+                        ),
+                        SizedBox(height: 4),
+                        Text(
+                          'صوّر النبات أو الإصابة واعرف اسمها وحالتها وعلاجها',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            height: 1.45,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFF40513F),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Expanded(
+                    child: FilledButton.icon(
+                      onPressed: onScan,
+                      icon: const Icon(Icons.photo_camera_outlined),
+                      label: const Text('صوّر الآن'),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: green,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                        textStyle: const TextStyle(
+                            fontSize: 16, fontWeight: FontWeight.w900),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(16)),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: onScan,
+                      icon: const Icon(Icons.photo_library_outlined),
+                      label: const Text('اختر صورة'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: green,
+                        side: const BorderSide(color: green, width: 1.6),
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                        textStyle: const TextStyle(
+                            fontSize: 16, fontWeight: FontWeight.w900),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(16)),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 }
@@ -3211,6 +3353,7 @@ class _WeatherCard extends StatelessWidget {
   final String? updatedAt;
   final List<Map<String, dynamic>> forecast;
   final VoidCallback onRefresh;
+  final bool compact;
 
   const _WeatherCard({
     required this.loading,
@@ -3222,12 +3365,13 @@ class _WeatherCard extends StatelessWidget {
     required this.updatedAt,
     this.forecast = const [],
     required this.onRefresh,
+    this.compact = false,
   });
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.all(14),
+      padding: EdgeInsets.all(compact ? 11 : 14),
       decoration: BoxDecoration(
         gradient: const LinearGradient(
           begin: Alignment.topRight,
@@ -3254,8 +3398,8 @@ class _WeatherCard extends StatelessWidget {
                 borderRadius: BorderRadius.circular(16),
                 child: Image.memory(
                   appIcons['assets/icons/weather.png']!,
-                  width: 54,
-                  height: 54,
+                  width: compact ? 38 : 54,
+                  height: compact ? 38 : 54,
                   fit: BoxFit.cover,
                 ),
               ),

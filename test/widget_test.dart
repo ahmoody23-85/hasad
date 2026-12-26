@@ -51,12 +51,23 @@ void main() {
     expect(tester.takeException(), isNull);
   }
 
-  testWidgets('home has weather, four services, RTL and camera button',
+  testWidgets('home leads with photo search, weather secondary, RTL',
       (tester) async {
     await pumpApp(tester);
 
-    expect(find.textContaining('طقس اليوم'), findsOneWidget);
+    // الفكرة الأساسية على القمة: البحث بالصورة قبل الطقس والمجموعات.
+    expect(find.text('ابحث بالصورة'), findsOneWidget);
+    expect(find.text('صوّر الآن'), findsOneWidget);
+    expect(find.text('اختر صورة'), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text('ابحث بالصورة')).dy,
+      lessThan(tester.getTopLeft(find.text('افحص واسأل')).dy),
+    );
     expect(find.text('افحص واسأل'), findsOneWidget);
+    // الطقس في موضع ثانوي أسفل، يظهر بعد التمرير.
+    await tester.scrollUntilVisible(find.textContaining('طقس اليوم'), 220,
+        scrollable: find.byType(Scrollable).first);
+    expect(find.textContaining('طقس اليوم'), findsOneWidget);
     await tester.scrollUntilVisible(find.text('أسعار المحاصيل'), 180,
         scrollable: find.byType(Scrollable).first);
     expect(find.text('أسعار المحاصيل'), findsOneWidget);
@@ -83,10 +94,10 @@ void main() {
           (tester) async {
         await pumpApp(tester, size: size, textScale: textScale);
 
-        final weatherTitle = find.textContaining('طقس اليوم');
-        expect(weatherTitle, findsOneWidget);
+        final heroTitle = find.text('ابحث بالصورة');
+        expect(heroTitle, findsOneWidget);
         expect(
-          tester.getTopLeft(weatherTitle).dy,
+          tester.getTopLeft(heroTitle).dy,
           greaterThanOrEqualTo(tester.getBottomLeft(find.byType(AppBar)).dy),
         );
 
@@ -113,7 +124,7 @@ void main() {
           const Offset(0, 4000),
         );
         await tester.pumpAndSettle();
-        expect(find.textContaining('طقس اليوم'), findsOneWidget);
+        expect(find.text('ابحث بالصورة'), findsOneWidget);
         expect(tester.takeException(), isNull);
       });
     }
