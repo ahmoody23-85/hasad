@@ -17,6 +17,63 @@ const bg = Color(0xFFFAFAF7);
 const ink = Color(0xFF17251A);
 const muted = Color(0xFF68766B);
 const geminiKey = String.fromEnvironment('GEMINI_API_KEY');
+const geminiModel = 'gemini-3.5-flash-lite';
+
+class GeminiException implements Exception {
+  GeminiException(this.message);
+  final String message;
+  @override
+  String toString() => message;
+}
+
+String geminiErrorMessage(http.Response response) {
+  var detail = '';
+  try {
+    final data = jsonDecode(response.body);
+    if (data is Map<String, dynamic>) {
+      final error = data['error'];
+      if (error is Map<String, dynamic>) {
+        final status = error['status']?.toString().trim() ?? '';
+        final message = error['message']?.toString().trim() ?? '';
+        detail = [status, message].where((e) => e.isNotEmpty).join(': ');
+      }
+    }
+  } catch (_) {
+    detail = '';
+  }
+  if (detail.length > 220) detail = '${detail.substring(0, 220)}…';
+  final hint = switch (response.statusCode) {
+    400 => 'طلب غير صالح أو مفتاح غير مقبول.',
+    401 || 403 => 'تحقق أن المفتاح غير ملغي ومسموح له باستخدام Gemini API.',
+    404 => 'النموذج غير متاح لهذا المشروع.',
+    429 => 'تم تجاوز حد الاستخدام أو الحصة.',
+    _ => 'حاول مرة أخرى بعد قليل.',
+  };
+  return 'خطأ Gemini (${response.statusCode}): $hint${detail.isEmpty ? '' : '\n$detail'}';
+}
+
+String geminiText(http.Response response) {
+  if (response.statusCode != 200) {
+    throw GeminiException(geminiErrorMessage(response));
+  }
+  final data = jsonDecode(response.body) as Map<String, dynamic>;
+  final candidates = data['candidates'];
+  if (candidates is! List || candidates.isEmpty) {
+    throw GeminiException('لم يرجع Gemini بنتيجة. جرّب صورة أو سؤالًا أوضح.');
+  }
+  final content = (candidates.first as Map<String, dynamic>)['content'];
+  final parts = content is Map<String, dynamic> ? content['parts'] : null;
+  if (parts is! List || parts.isEmpty) {
+    throw GeminiException('لم يرجع Gemini بنص نتيجة.');
+  }
+  final texts = parts
+      .whereType<Map<String, dynamic>>()
+      .map((part) => part['text']?.toString() ?? '')
+      .where((text) => text.trim().isNotEmpty)
+      .toList();
+  if (texts.isEmpty) throw GeminiException('لم يرجع Gemini بنص نتيجة.');
+  return texts.join('\n').trim();
+}
 const supabaseUrl = String.fromEnvironment(
   'SUPABASE_URL',
   defaultValue: 'https://snujberpivddlplutgsz.supabase.co',
@@ -1311,12 +1368,12 @@ class _ScanState extends State<ScanPage> {
       final bytes = await image!.readAsBytes();
       final mime = image!.path.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg';
       final uri = Uri.parse(
-        'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent',
+        'https://generativelanguage.googleapis.com/v1beta/models/$geminiModel:generateContent',
       );
       const prompt = 'أنت مهندس زراعي خبير في المحاصيل المصرية والعربية. حلل صورة النبات وأعد JSON فقط بالمفاتيح: crop اسم المحصول، disease اسم المرض أو الآفة أو سليم، severity درجة الخطورة، treatment العلاج المقترح الآمن دون جرعات مبيدات محددة، prevention نصائح الوقاية، confidence نسبة الثقة. إن لم تكن الصورة نباتًا فاذكر ذلك بوضوح.';
       final response = await http.post(
         uri,
-        headers: {'Content-Type': 'application/json', 'x-goog-api-key': geminiKey},
+        headers: {'Content-Type': 'application/json', 'x-goog-api-key': geminiKey.trim()},
         body: jsonEncode({
           'contents': [
             {
@@ -1334,15 +1391,9 @@ class _ScanState extends State<ScanPage> {
           'generationConfig': {'responseMimeType': 'application/json'},
         }),
       );
-      if (response.statusCode != 200) {
-        throw Exception('Gemini ${response.statusCode}');
-      }
-      final data = jsonDecode(response.body) as Map<String, dynamic>;
-      final candidates = data['candidates'] as List<dynamic>;
-      final content = candidates.first['content'] as Map<String, dynamic>;
-      final parts = content['parts'] as List<dynamic>;
-      final text = parts.first['text'] as String;
-      final parsed = jsonDecode(text) as Map<String, dynamic>;
+      final text = geminiText(response);
+      final cleanText = text.replaceAll('```json', '').replaceAll('```', '').trim();
+      final parsed = jsonDecode(cleanText) as Map<String, dynamic>;
       final prefs = await SharedPreferences.getInstance();
       final item = '${DateTime.now().toIso8601String()} | ${parsed['crop']} | ${parsed['disease']} | ${parsed['severity']}';
       history = [item, ...history].take(10).toList();
@@ -1353,9 +1404,11 @@ class _ScanState extends State<ScanPage> {
         '${parsed['disease'] ?? ''} — ${parsed['severity'] ?? ''}',
       );
       if (mounted) setState(() => result = parsed);
+    } on GeminiException catch (e) {
+      if (mounted) setState(() => error = e.message);
     } catch (_) {
       if (mounted) {
-        setState(() => error = 'تعذر إتمام الفحص. تأكد من الإنترنت والمفتاح ثم حاول مرة أخرى.');
+        setState(() => error = 'تعذر إتمام الفحص. تأكد من الإنترنت ثم حاول مرة أخرى.');
       }
     } finally {
       if (mounted) setState(() => loading = false);
@@ -1824,9 +1877,9 @@ class _AdvisorState extends State<AdvisorPage> {
     try {
       final response = await http.post(
         Uri.parse(
-          'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent',
+          'https://generativelanguage.googleapis.com/v1beta/models/$geminiModel:generateContent',
         ),
-        headers: {'Content-Type': 'application/json', 'x-goog-api-key': geminiKey},
+        headers: {'Content-Type': 'application/json', 'x-goog-api-key': geminiKey.trim()},
         body: jsonEncode({
           'system_instruction': {
             'parts': [
@@ -1844,25 +1897,24 @@ class _AdvisorState extends State<AdvisorPage> {
           ],
         }),
       );
-      if (response.statusCode != 200) {
-        throw Exception('Gemini ${response.statusCode}');
-      }
-      final data = jsonDecode(response.body) as Map<String, dynamic>;
-      final candidates = data['candidates'] as List<dynamic>;
-      final content = candidates.first['content'] as Map<String, dynamic>;
-      final parts = content['parts'] as List<dynamic>;
-      final answer = parts.first['text'] as String;
+      final answer = geminiText(response);
       if (!mounted) return;
       setState(() {
         messages = [...messages, {'role': 'advisor', 'text': answer}];
       });
       await addHistoryEvent('advisor', 'سؤال لمستشار حصاد', text);
+    } on GeminiException catch (e) {
+      if (mounted) {
+        setState(() {
+          messages = [...messages, {'role': 'advisor', 'text': e.message}];
+        });
+      }
     } catch (_) {
       if (mounted) {
         setState(() {
           messages = [
             ...messages,
-            {'role': 'advisor', 'text': 'تعذر الاتصال بالمستشار الآن. حاول مرة أخرى.'},
+            {'role': 'advisor', 'text': 'تعذر الاتصال بالمستشار الآن. تأكد من الإنترنت وحاول مرة أخرى.'},
           ];
         });
       }
