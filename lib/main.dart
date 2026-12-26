@@ -3697,7 +3697,7 @@ class PlantDetailPage extends StatelessWidget {
                 child: ListView.separated(
                   scrollDirection: Axis.horizontal,
                   itemCount: imagesForPlant(plant.name).length - 1,
-                  separatorBuilder: (_, __) => const SizedBox(width: 10),
+                  separatorBuilder: (context, index) => const SizedBox(width: 10),
                   itemBuilder: (context, i) {
                     final img = imagesForPlant(plant.name)[i + 1];
                     return SizedBox(
