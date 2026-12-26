@@ -80,13 +80,13 @@ flutter pub get
 ### التشغيل على هاتف أو محاكي
 
 ```bash
-flutter run --dart-define=GEMINI_API_KEY=YOUR_GEMINI_API_KEY
+flutter run --dart-define=GEMINI_API_KEY=  # debug محلي فقط، لا تستخدمه في release # YOUR_GEMINI_API_KEY
 ```
 
 ### بناء APK للتجربة
 
 ```bash
-flutter build apk --release --dart-define=GEMINI_API_KEY=YOUR_GEMINI_API_KEY
+flutter build apk --release
 ```
 
 سيظهر الملف في:
@@ -120,26 +120,21 @@ build/app/outputs/bundle/release/app-release.aab
 1. تثبيت Java 17 وFlutter.
 2. تثبيت حزم المشروع.
 3. فحص الكود باستخدام `flutter analyze`.
-4. بناء `app-release.apk`.
-5. رفع الـAPK في قسم **Artifacts** لتحميله وتثبيته على الهاتف.
+4. بناء `app-release.apk` و`app-release.aab` دون أي مفتاح Gemini.
+5. رفع الملفين في قسم **Artifacts**.
 
-لتشغيل فحص النبات في النسخة المبنية، أضف مفتاح Gemini في مستودع GitHub من:
-
-```text
-Settings → Secrets and variables → Actions → New repository secret
-```
-
-باسم:
-
-```text
-GEMINI_API_KEY
-```
+متغيرات عامة اختيارية في GitHub (Settings → Secrets and variables →
+Actions → Variables): `HASAD_AI_PROXY_URL` و`SUPABASE_URL` و
+`SUPABASE_ANON_KEY` (المفتاح العام publishable فقط). مفتاح Gemini نفسه
+يُضبط سرًا في Supabase Edge Function، لا في GitHub Actions ولا في التطبيق.
+توقيع الرفع الرسمي يُفعّل بأسرار `ANDROID_KEYSTORE_BASE64` و
+`ANDROID_KEYSTORE_PASSWORD` و`ANDROID_KEY_ALIAS` و`ANDROID_KEY_PASSWORD`.
 
 ## الأمان
 
 - لا تضع مفتاح Gemini API داخل الكود أو ترفعه إلى GitHub.
 - ملف `.gitignore` يتجاهل ملفات `.env` و`secrets.dart` ومفاتيح التوقيع وملفات البناء الثقيلة.
-- قبل النشر العام على Google Play، يجب تمرير طلبات Gemini عبر خادم وسيط آمن أو Supabase Edge Function حتى لا يكون المفتاح مكشوفًا داخل التطبيق.
+- طلبات Gemini في نسخة النشر تمر بخادم وسيط آمن (Supabase Edge Function)؛ المفتاح على الخادم فقط ولا يخرج في APK/AAB.
 - يجب إعداد توقيع رسمي للتطبيق وسياسة خصوصية وصفحة حذف حساب قبل النشر.
 
 ## هيكل المشروع

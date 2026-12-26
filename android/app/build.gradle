@@ -3,6 +3,15 @@ plugins {
     id "kotlin-android"
     id "dev.flutter.flutter-gradle-plugin"
 }
+
+// مفتاح رفع Google Play الخاص بأحمد: يُقرأ من android/key.properties
+// (غير مرفوع إلى Git) إن وجد، وإلا توقيع debug لنسخ التجربة فقط.
+def keystorePropertiesFile = rootProject.file("key.properties")
+def keystoreProperties = new Properties()
+def hasUploadKey = keystorePropertiesFile.exists()
+if (hasUploadKey) {
+    keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
+}
 android {
     namespace = "com.hasad.app"
     compileSdk = flutter.compileSdkVersion
@@ -17,6 +26,20 @@ android {
         versionName = flutter.versionName
     }
     lint { checkReleaseBuilds = false }
-    buildTypes { release { signingConfig = signingConfigs.debug } }
+    signingConfigs {
+        if (hasUploadKey) {
+            release {
+                keyAlias = keystoreProperties['keyAlias']
+                keyPassword = keystoreProperties['keyPassword']
+                storeFile = file(keystoreProperties['storeFile'])
+                storePassword = keystoreProperties['storePassword']
+            }
+        }
+    }
+    buildTypes {
+        release {
+            signingConfig = hasUploadKey ? signingConfigs.release : signingConfigs.debug
+        }
+    }
 }
 flutter { source = "../.." }
