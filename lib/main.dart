@@ -200,7 +200,6 @@ class HasadApp extends StatelessWidget {
           elevation: 0,
           centerTitle: false,
         ),
-        ),
         inputDecorationTheme: InputDecorationTheme(
           filled: true,
           fillColor: Colors.white,
