@@ -882,10 +882,13 @@ class _HomePageState extends State<HomePage> {
                 color: const Color(0xFF00897B),
                 onTap: () => widget.onNavigate(3)),
             _ToolCard(
-                icon: Icons.history,
+                icon: Icons.event_note_outlined,
                 label: 'سجلّي الزراعي',
                 color: const Color(0xFFFB8C00),
-                onTap: () => widget.onNavigate(1)),
+                onTap: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                          builder: (_) => const FarmLogPage()),
+                    )),
           ],
         ),
         const SizedBox(height: 26),
@@ -1524,8 +1527,16 @@ class _FarmPageState extends State<FarmPage> {
       const SectionTitle(
         'سجلّي الزراعي',
         subtitle:
-            'فحوصات وجداول ومهام محفوظة على الجهاز، وتُربط بالحساب بعد تفعيل Supabase',
+            'محاصيلك ومواعيد الري والعزيق والتسميد والمكافحة والحصاد، مع تذكير بالعمليات القادمة والمتأخرة',
       ),
+      FilledButton.icon(
+        onPressed: () => Navigator.of(context).push(
+          MaterialPageRoute<void>(builder: (_) => const FarmLogPage()),
+        ),
+        icon: const Icon(Icons.event_note_outlined),
+        label: const Text('افتح سجلّي الزراعي وجدول العمليات'),
+      ),
+      const SizedBox(height: 16),
       if (events.isEmpty && scans.isEmpty && schedules.isEmpty)
         const _EmptyCard(
             text: 'لا يوجد تاريخ محفوظ بعد. ابدأ بفحص نبات أو حساب جدول ري.'),
@@ -1643,6 +1654,524 @@ class HistoryPage extends StatelessWidget {
     );
   }
 }
+
+class FarmLogPage extends StatefulWidget {
+  final String? initialPlant;
+  const FarmLogPage({super.key, this.initialPlant});
+
+  @override
+  State<FarmLogPage> createState() => _FarmLogPageState();
+}
+
+class _FarmLogPageState extends State<FarmLogPage> {
+  List<Map<String, dynamic>> crops = [];
+  String selectedPlant = 'بنجر السكر';
+  String unit = 'فدان';
+  DateTime plantingDate = DateTime.now();
+  final areaController = TextEditingController(text: '1');
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.initialPlant != null &&
+        plantLibrary.any((p) => p.name == widget.initialPlant)) {
+      selectedPlant = widget.initialPlant!;
+    }
+    _load();
+  }
+
+  @override
+  void dispose() {
+    areaController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getStringList('farm_log_crops') ?? [];
+    if (!mounted) return;
+    setState(() {
+      crops = raw
+          .map((item) {
+            try {
+              final decoded = jsonDecode(item);
+              return decoded is Map<String, dynamic>
+                  ? decoded
+                  : <String, dynamic>{};
+            } catch (_) {
+              return <String, dynamic>{};
+            }
+          })
+          .where((item) => item.isNotEmpty)
+          .toList();
+    });
+  }
+
+  Future<void> _save() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(
+        'farm_log_crops', crops.map(jsonEncode).toList());
+  }
+
+  int _durationDays(PlantInfo plant) {
+    const known = <String, int>{
+      'قصب السكر': 360,
+      'بنجر السكر': 210,
+      'القمح': 150,
+      'الذرة الشامية': 120,
+      'البرسيم': 180,
+      'القطن': 210,
+      'الأرز': 150,
+      'الفول البلدي': 150,
+      'الطماطم': 140,
+      'البطاطس': 120,
+      'البصل': 150,
+      'الثوم': 180,
+      'الخيار': 80,
+      'الكوسة': 70,
+      'الباذنجان': 160,
+      'الفلفل': 160,
+      'الفراولة': 180,
+    };
+    if (known.containsKey(plant.name)) return known[plant.name]!;
+    switch (plant.category) {
+      case 'فواكه':
+        return 365;
+      case 'نباتات زينة':
+        return 180;
+      case 'خضر':
+        return 100;
+      case 'أعشاب عطرية وطبية':
+        return 100;
+      default:
+        return 150;
+    }
+  }
+
+  int _irrigationInterval(PlantInfo plant) {
+    switch (plant.category) {
+      case 'خضر':
+      case 'أعشاب عطرية وطبية':
+        return 6;
+      case 'نباتات زينة':
+        return 7;
+      case 'فواكه':
+        return 14;
+      default:
+        return 12;
+    }
+  }
+
+  List<Map<String, dynamic>> _generateOps(
+      PlantInfo plant, DateTime start) {
+    final duration = _durationDays(plant);
+    final ops = <Map<String, dynamic>>[];
+    var seq = 0;
+    void add(String type, String title, int dayOffset) {
+      if (dayOffset < 0 || dayOffset > duration) return;
+      ops.add({
+        'id': '${DateTime.now().microsecondsSinceEpoch}-${seq++}',
+        'type': type,
+        'title': title,
+        'date': start.add(Duration(days: dayOffset)).toIso8601String(),
+        'done': false,
+      });
+    }
+
+    final interval = _irrigationInterval(plant);
+    for (var day = interval; day < duration; day += interval) {
+      add('ري', 'ري ${plant.name}', day);
+    }
+    if (plant.category == 'فواكه' || plant.category == 'نباتات زينة') {
+      add('تقليم', 'تقليم وتنظيف ${plant.name}', 30);
+      add('تقليم', 'تقليم خفيف وتهوية ${plant.name}', duration ~/ 2);
+    } else {
+      add('عزيق', 'عزيق ومكافحة حشائش ${plant.name}', 20);
+      add('عزيق', 'عزيق ثانٍ وخربشة سطح التربة', 45);
+      if (duration > 140) add('عزيق', 'عزيق ومراجعة الحشائش', 80);
+    }
+    add('تسميد', 'دفعة تسميد أولى حسب تحليل التربة', 15);
+    add('تسميد', 'دفعة تسميد ثانية حسب مرحلة النمو', 40);
+    if (duration > 110) {
+      add('تسميد', 'دفعة تسميد قبل الإزهار أو تكوين الثمار', 70);
+    }
+    if (duration > 200) {
+      add('تسميد', 'مراجعة التسميد في منتصف الموسم', duration ~/ 2);
+    }
+    add('مكافحة', 'فحص الآفات والأمراض ومكافحة عند الحاجة', 25);
+    add('مكافحة', 'فحص دوري لظهر الورقة والثمار', 55);
+    if (duration > 120) {
+      add('مكافحة', 'فحص دوري قبل النضج', duration - 30);
+    }
+    add(
+        'حصاد',
+        plant.category == 'نباتات زينة'
+            ? 'مراجعة الإزهار والتقليم الموسمي'
+            : 'حصاد ${plant.name} عند اكتمال علامات النضج',
+        duration);
+    ops.sort((a, b) =>
+        (a['date'] as String).compareTo(b['date'] as String));
+    return ops;
+  }
+
+  Future<void> _addCrop() async {
+    final plant = plantLibrary.firstWhere((p) => p.name == selectedPlant);
+    final crop = <String, dynamic>{
+      'id': DateTime.now().microsecondsSinceEpoch.toString(),
+      'plant': plant.name,
+      'category': plant.category,
+      'area': areaController.text.trim().isEmpty
+          ? '1'
+          : areaController.text.trim(),
+      'unit': unit,
+      'plantingDate': plantingDate.toIso8601String(),
+      'ops': _generateOps(plant, plantingDate),
+    };
+    setState(() => crops = [crop, ...crops]);
+    await _save();
+    await addHistoryEvent('farm_log', 'إضافة ${plant.name} إلى سجلّي الزراعي',
+        'زراعة ${formatDate(plantingDate.toIso8601String())} — ${crop['area']} $unit');
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+            content: Text(
+                'أُضيف ${plant.name} وتولّد جدول عملياته. المواعيد إرشادية وقابلة للتعديل.')),
+      );
+    }
+  }
+
+  List<Map<String, dynamic>> _opsOf(Map<String, dynamic> crop) {
+    final raw = crop['ops'];
+    if (raw is! List) return [];
+    return raw
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList()
+      ..sort((a, b) =>
+          (a['date']?.toString() ?? '').compareTo(b['date']?.toString() ?? ''));
+  }
+
+  String _relativeDay(DateTime date) {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final target = DateTime(date.year, date.month, date.day);
+    final diff = target.difference(today).inDays;
+    if (diff == 0) return 'اليوم';
+    if (diff == 1) return 'غدًا';
+    if (diff > 1) return 'بعد $diff يوم';
+    if (diff == -1) return 'متأخرة منذ يوم';
+    return 'متأخرة منذ ${-diff} يوم';
+  }
+
+  Future<void> _editOpDate(
+      Map<String, dynamic> crop, Map<String, dynamic> op) async {
+    final current =
+        DateTime.tryParse(op['date']?.toString() ?? '') ?? DateTime.now();
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: current,
+      firstDate: DateTime.now().subtract(const Duration(days: 365)),
+      lastDate: DateTime.now().add(const Duration(days: 730)),
+    );
+    if (picked == null) return;
+    final ops = _opsOf(crop);
+    final index = ops.indexWhere((e) => e['id'] == op['id']);
+    if (index < 0) return;
+    ops[index]['date'] = picked.toIso8601String();
+    crop['ops'] = ops;
+    setState(() {});
+    await _save();
+  }
+
+  Future<void> _addCustomOp(Map<String, dynamic> crop) async {
+    final controller = TextEditingController();
+    final title = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('إضافة عملية'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          decoration:
+              const InputDecoration(hintText: 'مثال: رش وقائي أو عزيق إضافي'),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('إلغاء')),
+          FilledButton(
+              onPressed: () =>
+                  Navigator.of(context).pop(controller.text.trim()),
+              child: const Text('اختيار الموعد')),
+        ],
+      ),
+    );
+    if (title == null || title.isEmpty || !mounted) return;
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: DateTime.now(),
+      firstDate: DateTime.now().subtract(const Duration(days: 365)),
+      lastDate: DateTime.now().add(const Duration(days: 730)),
+    );
+    if (picked == null) return;
+    final ops = _opsOf(crop);
+    ops.add({
+      'id': DateTime.now().microsecondsSinceEpoch.toString(),
+      'type': 'عملية',
+      'title': title,
+      'date': picked.toIso8601String(),
+      'done': false,
+    });
+    crop['ops'] = ops;
+    setState(() {});
+    await _save();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    var overdue = 0;
+    var dueSoon = 0;
+    for (final crop in crops) {
+      for (final op in _opsOf(crop)) {
+        if (op['done'] == true) continue;
+        final date = DateTime.tryParse(op['date']?.toString() ?? '');
+        if (date == null) continue;
+        final target = DateTime(date.year, date.month, date.day);
+        final diff = target.difference(today).inDays;
+        if (diff < 0) overdue++;
+        if (diff >= 0 && diff <= 3) dueSoon++;
+      }
+    }
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('سجلّي الزراعي')),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
+        children: [
+          const SectionTitle(
+            'محاصيلك ومواعيد عملياتها',
+            subtitle:
+                'ري وعزيق وتسميد ومكافحة وحصاد بمواعيد إرشادية تقريبية، محفوظة على جهازك وقابلة للتعديل',
+          ),
+          if (overdue > 0 || dueSoon > 0)
+            Card(
+              color: overdue > 0
+                  ? const Color(0xFFFFF1F1)
+                  : const Color(0xFFFFF4D6),
+              child: ListTile(
+                leading: Icon(Icons.notifications_active_outlined,
+                    color: overdue > 0
+                        ? const Color(0xFF9B2226)
+                        : const Color(0xFF9A7418)),
+                title: Text(
+                  [
+                    if (overdue > 0) '$overdue عملية متأخرة',
+                    if (dueSoon > 0) '$dueSoon عملية اليوم أو خلال 3 أيام',
+                  ].join(' • '),
+                  style: const TextStyle(fontWeight: FontWeight.w900),
+                ),
+                subtitle: const Text(
+                    'تذكير داخل التطبيق عند فتحه. علّم العملية كمُنجزة أو عدّل موعدها.'),
+              ),
+            ),
+          const SizedBox(height: 14),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('إضافة محصول أو نبات',
+                      style: TextStyle(
+                          fontSize: 18, fontWeight: FontWeight.w900)),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String>(
+                    value: selectedPlant,
+                    isExpanded: true,
+                    decoration:
+                        const InputDecoration(labelText: 'النبات من المكتبة'),
+                    items: [
+                      for (final plant in plantLibrary)
+                        DropdownMenuItem(
+                          value: plant.name,
+                          child: Text('${plant.name} — ${plant.category}'),
+                        ),
+                    ],
+                    onChanged: (value) {
+                      if (value != null) {
+                        setState(() => selectedPlant = value);
+                      }
+                    },
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: areaController,
+                          keyboardType: TextInputType.number,
+                          decoration:
+                              const InputDecoration(labelText: 'المساحة'),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: DropdownButtonFormField<String>(
+                          value: unit,
+                          decoration:
+                              const InputDecoration(labelText: 'الوحدة'),
+                          items: const [
+                            DropdownMenuItem(
+                                value: 'فدان', child: Text('فدان')),
+                            DropdownMenuItem(
+                                value: 'قيراط', child: Text('قيراط')),
+                            DropdownMenuItem(
+                                value: 'متر مربع', child: Text('متر مربع')),
+                            DropdownMenuItem(
+                                value: 'أصيص', child: Text('أصيص')),
+                          ],
+                          onChanged: (value) {
+                            if (value != null) setState(() => unit = value);
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  OutlinedButton.icon(
+                    onPressed: () async {
+                      final picked = await showDatePicker(
+                        context: context,
+                        initialDate: plantingDate,
+                        firstDate:
+                            DateTime.now().subtract(const Duration(days: 730)),
+                        lastDate:
+                            DateTime.now().add(const Duration(days: 365)),
+                      );
+                      if (picked != null) {
+                        setState(() => plantingDate = picked);
+                      }
+                    },
+                    icon: const Icon(Icons.calendar_month_outlined),
+                    label: Text(
+                        'تاريخ الزراعة: ${formatDate(plantingDate.toIso8601String())}'),
+                  ),
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      onPressed: _addCrop,
+                      icon: const Icon(Icons.playlist_add_check),
+                      label: const Text('أضف وولّد جدول العمليات'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 20),
+          if (crops.isEmpty)
+            const _EmptyCard(
+                text:
+                    'لا توجد محاصيل في سجلّك بعد. أضف محصولك وتاريخ زراعته وسيولّد التطبيق جدول عملياته.')
+          else
+            for (final crop in crops) ...[
+              Card(
+                child: ExpansionTile(
+                  leading: const CircleAvatar(
+                    backgroundColor: Color(0xFFEAF5EA),
+                    child: Icon(Icons.eco, color: green),
+                  ),
+                  title: Text('${crop['plant']} — ${crop['area']} ${crop['unit']}',
+                      style: const TextStyle(fontWeight: FontWeight.w900)),
+                  subtitle: Text(
+                      '${crop['category']} • زراعة ${formatDate(crop['plantingDate']?.toString())} • ${_opsOf(crop).where((e) => e['done'] != true).length} عملية متبقية'),
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                      child: Row(
+                        children: [
+                          OutlinedButton.icon(
+                            onPressed: () {
+                              final matches = plantLibrary
+                                  .where((p) => p.name == crop['plant'])
+                                  .toList();
+                              if (matches.isNotEmpty) {
+                                Navigator.of(context).push(
+                                  MaterialPageRoute<void>(
+                                      builder: (_) =>
+                                          PlantDetailPage(plant: matches.first)),
+                                );
+                              }
+                            },
+                            icon: const Icon(Icons.menu_book_outlined),
+                            label: const Text('بطاقة المكتبة'),
+                          ),
+                          const SizedBox(width: 8),
+                          OutlinedButton.icon(
+                            onPressed: () => _addCustomOp(crop),
+                            icon: const Icon(Icons.add_task),
+                            label: const Text('عملية'),
+                          ),
+                          const Spacer(),
+                          IconButton(
+                            tooltip: 'حذف المحصول من السجل',
+                            onPressed: () async {
+                              setState(() => crops.remove(crop));
+                              await _save();
+                            },
+                            icon: const Icon(Icons.delete_outline,
+                                color: Color(0xFF9B2226)),
+                          ),
+                        ],
+                      ),
+                    ),
+                    for (final op in _opsOf(crop))
+                      CheckboxListTile(
+                        value: op['done'] == true,
+                        onChanged: (value) async {
+                          final ops = _opsOf(crop);
+                          final index =
+                              ops.indexWhere((e) => e['id'] == op['id']);
+                          if (index < 0) return;
+                          ops[index]['done'] = value ?? false;
+                          crop['ops'] = ops;
+                          setState(() {});
+                          await _save();
+                        },
+                        title: Text(
+                          op['title']?.toString() ?? 'عملية',
+                          style: TextStyle(
+                            decoration: op['done'] == true
+                                ? TextDecoration.lineThrough
+                                : null,
+                          ),
+                        ),
+                        subtitle: Text(
+                            '${op['type']} • ${formatDate(op['date']?.toString())} • ${_relativeDay(DateTime.tryParse(op['date']?.toString() ?? '') ?? DateTime.now())}'),
+                        secondary: IconButton(
+                          tooltip: 'تعديل الموعد',
+                          onPressed: () => _editOpDate(crop, op),
+                          icon: const Icon(Icons.edit_calendar_outlined),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+            ],
+          const Text(
+            'المواعيد إرشادية تقريبية حسب نوع المحصول، وتتغير حسب الصنف والتربة والطقس وطريقة الري. عدّل أي موعد بما يناسب أرضك.',
+            style: TextStyle(color: muted, height: 1.6),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 
 class LibraryPage extends StatefulWidget {
   final String? initialCategory;
@@ -1809,6 +2338,18 @@ class PlantDetailPage extends StatelessWidget {
             ),
             const SizedBox(height: 10),
           ],
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                    builder: (_) => FarmLogPage(initialPlant: plant.name)),
+              ),
+              icon: const Icon(Icons.event_note_outlined),
+              label: const Text('أضف إلى سجلّي الزراعي وولّد مواعيد عملياته'),
+            ),
+          ),
+          const SizedBox(height: 14),
           const Text(
             'بيانات إرشادية عامة. الكميات الدقيقة للري والتسميد والمبيدات تحتاج تحليل تربة ومراجعة مهندس زراعي حسب الصنف والمنطقة والطقس.',
             style: TextStyle(fontWeight: FontWeight.w800, height: 1.6),
