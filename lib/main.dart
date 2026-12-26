@@ -402,7 +402,7 @@ const diseaseInfos = [
       Icons.thunderstorm_outlined,
       [Color(0xFF37474F), Color(0xFF78909C)]),
   DiseaseInfo(
-      'الأنثراكنوز',
+      'العفن الأسود',
       'المانجو والفاصوليا والقرعيات',
       'بقع غائرة داكنة على الأوراق والثمار.',
       'نظافة الحقل، تقليم الأجزاء المصابة، وتجنب الري العلوي.',
@@ -704,7 +704,7 @@ const plantLibrary = <PlantInfo>[
       'ري خفيف منتظم، وتجنب الري العلوي وقت التزهير.',
       'فوسفور وبوتاسيوم، ونيتروجين قليل لأنها بقولية.',
       'تُقطف القرون طرية قبل امتلاء البذور، أو جافة للبذور.',
-      'الصدأ، الأنثراكنوز، والعناكب.',
+      'الصدأ، العفن الأسود، والعناكب.',
       'بذور سليمة، تهوية، وعدم العمل في الحقل والأوراق مبللة.',
       Icons.eco_outlined),
   PlantInfo(
@@ -793,7 +793,7 @@ const plantLibrary = <PlantInfo>[
       'ري منتظم في النمو والإثمار، وتقليله قبل التزهير حسب إرشاد المنطقة.',
       'تسميد متوازن بعد الحصاد وخلال النمو، دون إفراط في النيتروجين وقت التزهير.',
       'تُقطف عند اكتمال الحجم وتغير لون القشرة واللب حسب الصنف.',
-      'البياض الدقيقي على الشماريخ، الأنثراكنوز، وذبابة الفاكهة.',
+      'البياض الدقيقي على الشماريخ، العفن الأسود، وذبابة الفاكهة.',
       'تقليم وتهوية، إزالة الشماريخ المصابة، وجمع الثمار المتساقطة.',
       Icons.eco),
   PlantInfo(
@@ -1159,7 +1159,7 @@ const plantLibrary = <PlantInfo>[
       'ري منتظم في النمو والتزهير وامتلاء الحبوب.',
       'تسميد متوازن حسب تحليل التربة.',
       'تُحصد عند جفاف الحبوب وتصلبها.',
-      'الأنثراكنوز، التفحم، والمن.',
+      'العفن الأسود، التفحم، والمن.',
       'تقاوي سليمة ودورة زراعية وفحص مبكر.',
       Icons.grass),
   PlantInfo(
@@ -1247,7 +1247,7 @@ const plantLibrary = <PlantInfo>[
       'ري منتظم وتقليله قرب النضج.',
       'بوتاسيوم مهم لحلاوة الثمرة وجودتها.',
       'يُحصد عند جفاف المحلاق المقابل للثمرة وتغير صوتها.',
-      'الأنثراكنوز والبياض الدقيقي وذبابة القرعيات.',
+      'العفن الأسود والبياض الدقيقي وذبابة القرعيات.',
       'دورة زراعية وجمع الثمار المصابة.',
       Icons.circle),
   PlantInfo(
@@ -1346,7 +1346,7 @@ const plantLibrary = <PlantInfo>[
       'ري منتظم بعد كل حشة.',
       'نيتروجين على دفعات حسب النمو.',
       'يُحش قبل اشتداد الساق واكتمال الإزهار.',
-      'الأنثراكنوز والصدأ.',
+      'العفن الأسود والصدأ.',
       'بذور سليمة وعدم الحش الجائر المتكرر.',
       Icons.grass),
   PlantInfo(
@@ -4022,8 +4022,29 @@ class _DiseaseCard extends StatelessWidget {
 
   const _DiseaseCard({required this.disease});
 
+  /// صورة ميدانية حقيقية موثقة الترخيص من مكتبة صور التطبيق لكل مرض.
+  PlantImage? get _photo {
+    const wanted = <String, (String, String)>{
+      'البياض الدقيقي': ('العنب', 'البياض الدقيقي — نمو أبيض على العناقيد'),
+      'البياض الزغبي': ('العنب', 'البياض الزغبي — نمو زغبي أسفل الورقة'),
+      'الندوة المتأخرة': ('البطاطس', 'الندوة المتأخرة'),
+      'العفن الأسود': ('الفاصوليا', 'العفن الأسود'),
+      'العفن الرمادي': ('الفراولة', 'العفن الرمادي'),
+      'العناكب الحمراء': ('الفاصوليا', 'العناكب الحمراء'),
+    };
+    final key = wanted[disease.name];
+    if (key == null) return null;
+    for (final image in plantImages) {
+      if (image.plant == key.$1 && image.condition.startsWith(key.$2)) {
+        return image;
+      }
+    }
+    return null;
+  }
+
   @override
   Widget build(BuildContext context) {
+    final photo = _photo;
     return _Pressable3D(
       onTap: () => Navigator.of(context).push(
         MaterialPageRoute<void>(
@@ -4031,7 +4052,7 @@ class _DiseaseCard extends StatelessWidget {
             title: disease.name,
             subtitle: disease.crops,
             body:
-                'العلامات:\n${disease.signs}\n\nالوقاية:\n${disease.prevention}\n\nالتشخيص من الصورة استرشادي، أكّده مع مهندس زراعي قبل الرش.',
+                '${disease.name == 'العفن الأسود' ? 'العفن الأسود (الأنثراكنوز — Anthracnose)\n\n' : ''}العلامات:\n${disease.signs}\n\nالوقاية:\n${disease.prevention}\n\nالتشخيص من الصورة استرشادي، أكّده مع مهندس زراعي قبل الرش.',
             icon: disease.icon,
             colors: disease.colors,
           ),
@@ -4043,6 +4064,7 @@ class _DiseaseCard extends StatelessWidget {
           Expanded(
             child: Container(
               width: double.infinity,
+              clipBehavior: Clip.antiAlias,
               decoration: _raised3D(
                 radius: 18,
                 gradient: LinearGradient(
@@ -4051,17 +4073,21 @@ class _DiseaseCard extends StatelessWidget {
                   colors: disease.colors,
                 ),
               ),
-              child: Stack(
-                children: [
-                  const Positioned(
-                    left: -15,
-                    bottom: -22,
-                    child: Icon(Icons.eco, size: 92, color: Color(0x2AFFFFFF)),
-                  ),
-                  Center(
-                      child: Icon(disease.icon, color: Colors.white, size: 40)),
-                ],
-              ),
+              child: photo != null
+                  ? Image.memory(photo.bytes, fit: BoxFit.cover)
+                  : Stack(
+                      children: [
+                        const Positioned(
+                          left: -15,
+                          bottom: -22,
+                          child:
+                              Icon(Icons.eco, size: 92, color: Color(0x2AFFFFFF)),
+                        ),
+                        Center(
+                            child: Icon(disease.icon,
+                                color: Colors.white, size: 40)),
+                      ],
+                    ),
             ),
           ),
           const SizedBox(height: 7),
