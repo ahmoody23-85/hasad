@@ -15,7 +15,6 @@ dependencies:
   http: ^1.2.2
   shared_preferences: ^2.3.2
   speech_to_text: 7.1.0
-  flutter_tts: ^4.2.5
 dev_dependencies:
   flutter_test:
     sdk: flutter

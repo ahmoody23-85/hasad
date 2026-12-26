@@ -9,7 +9,7 @@ import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
-import 'package:flutter_tts/flutter_tts.dart';
+import 'package:flutter/services.dart';
 
 import 'app_icons.dart';
 import 'plant_images.dart';
@@ -4993,7 +4993,7 @@ class AdvisorPage extends StatefulWidget {
 class _AdvisorState extends State<AdvisorPage> {
   final question = TextEditingController();
   final _speech = stt.SpeechToText();
-  final _tts = FlutterTts();
+  static const _ttsChannel = MethodChannel('hasad/tts');
   bool loading = false;
   bool listening = false;
   bool voiceMode = true;
@@ -5017,41 +5017,29 @@ class _AdvisorState extends State<AdvisorPage> {
   void dispose() {
     question.dispose();
     _speech.cancel();
-    _tts.stop();
+    _ttsChannel.invokeMethod('stop');
     super.dispose();
   }
 
   Future<void> _speak(String text) async {
     if (!voiceMode) return;
     try {
-      await _tts.stop();
-      // Egyptian Arabic first, then any Arabic voice on the device.
-      final ok = await _tts.isLanguageAvailable('ar-EG');
-      await _tts.setLanguage(ok == true ? 'ar-EG' : 'ar');
-      await _tts.setSpeechRate(0.48);
-      await _tts.setPitch(1.0);
-      _tts.setStartHandler(() {
-        if (mounted) setState(() => speaking = true);
-      });
-      _tts.setCompletionHandler(() {
-        if (mounted) setState(() => speaking = false);
-      });
-      _tts.setErrorHandler((_) {
-        if (mounted) {
-          setState(() {
-            speaking = false;
-            voiceMessage =
-                'النطق الصوتي مش شغال على الموبايل ده، فالرد مكتوب قدامك. فعّل صوت عربي من إعدادات تحويل النص إلى كلام لو حابب.';
-          });
-        }
-      });
+      if (mounted) setState(() => speaking = true);
       final clean = text.replaceAll(RegExp(r'[*#>`]'), '');
-      await _tts.speak(clean);
+      final ok = await _ttsChannel.invokeMethod<bool>('speak', {
+        'text': clean,
+      });
+      if (ok != true && mounted) {
+        setState(() => voiceMessage =
+            'النطق الصوتي مش شغال على الموبايل ده، فالرد مكتوب قدامك. فعّل صوت عربي من إعدادات تحويل النص إلى كلام لو حابب.');
+      }
     } catch (_) {
       if (mounted) {
         setState(() => voiceMessage =
             'النطق الصوتي مش متاح دلوقتي، فالرد مكتوب قدامك كنص.');
       }
+    } finally {
+      if (mounted) setState(() => speaking = false);
     }
   }
 
@@ -5061,7 +5049,7 @@ class _AdvisorState extends State<AdvisorPage> {
       if (mounted) setState(() => listening = false);
       return;
     }
-    await _tts.stop();
+    await _ttsChannel.invokeMethod('stop');
     setState(() => voiceMessage = null);
     var ready = false;
     try {
@@ -5307,7 +5295,7 @@ class _AdvisorState extends State<AdvisorPage> {
                 tooltip: voiceMode ? 'إيقاف الرد الصوتي' : 'تشغيل الرد الصوتي',
                 onPressed: () async {
                   setState(() => voiceMode = !voiceMode);
-                  if (!voiceMode) await _tts.stop();
+                  if (!voiceMode) await _ttsChannel.invokeMethod('stop');
                 },
                 icon: Icon(voiceMode ? Icons.volume_up : Icons.volume_off),
               ),
@@ -5315,7 +5303,7 @@ class _AdvisorState extends State<AdvisorPage> {
                 IconButton.filledTonal(
                   tooltip: 'إيقاف الكلام',
                   onPressed: () async {
-                    await _tts.stop();
+                    await _ttsChannel.invokeMethod('stop');
                     if (mounted) setState(() => speaking = false);
                   },
                   icon: const Icon(Icons.stop_circle_outlined),
