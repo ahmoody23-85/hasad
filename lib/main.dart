@@ -18,6 +18,7 @@ import 'market_listing.dart';
 import 'roadmap_pages.dart';
 import 'core_enhancements.dart';
 import 'special_farms.dart';
+import 'local_completion.dart';
 
 const green = Color(0xFF1B5E20);
 const deepGreen = Color(0xFF0D3B16);
@@ -28,6 +29,11 @@ const bg = Color(0xFFF5F7F5);
 const ink = Color(0xFF17251A);
 const muted = Color(0xFF526158);
 const geminiKey = String.fromEnvironment('GEMINI_API_KEY');
+// عند تفعيل الخادم، مرّر رابط Edge Function هنا بدل وضع مفتاح Gemini في APK.
+// مثال: --dart-define=HASAD_AI_PROXY_URL=https://.../functions/v1/gemini-proxy
+const aiProxyUrl = String.fromEnvironment('HASAD_AI_PROXY_URL');
+bool get aiServiceConfigured =>
+    aiProxyUrl.trim().isNotEmpty || geminiKey.trim().isNotEmpty;
 // Ordered from fastest/cheapest to stronger multimodal models.
 const geminiModels = <String>[
   'gemini-3.1-flash-lite',
@@ -79,8 +85,9 @@ String simpleSpokenArabic(String text) {
 }
 
 class GeminiException implements Exception {
-  GeminiException(this.message);
+  GeminiException(this.message, {this.isConnectivity = false});
   final String message;
+  final bool isConnectivity;
   @override
   String toString() => message;
 }
@@ -139,6 +146,57 @@ String geminiText(http.Response response) {
 }
 
 Future<String> geminiGenerate(Map<String, dynamic> body) async {
+  if (aiProxyUrl.trim().isNotEmpty) {
+    final token = await SupabaseService().accessToken();
+    if (token == null) {
+      throw GeminiException(
+        'سجّل الدخول أولًا لاستخدام خدمة الذكاء الآمنة.',
+      );
+    }
+    try {
+      final response = await http
+          .post(
+            Uri.parse(aiProxyUrl.trim()),
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer $token',
+              if (supabaseAnonKey.isNotEmpty) 'apikey': supabaseAnonKey,
+            },
+            body: jsonEncode({'request': body}),
+          )
+          .timeout(const Duration(seconds: 60));
+      if (response.statusCode != 200) {
+        throw GeminiException(geminiErrorMessage(response));
+      }
+      final decoded = jsonDecode(response.body);
+      if (decoded is Map<String, dynamic>) {
+        final text = decoded['text']?.toString().trim() ?? '';
+        if (text.isNotEmpty) return text;
+        if (decoded['candidates'] is List) return geminiText(response);
+      }
+      throw GeminiException('رجعت خدمة الذكاء باستجابة غير مفهومة.');
+    } on SocketException {
+      throw GeminiException(
+        'تعذر الاتصال بالإنترنت. تأكد من الشبكة ثم حاول مرة أخرى.',
+        isConnectivity: true,
+      );
+    } on http.ClientException {
+      throw GeminiException(
+        'تعذر الاتصال بخدمة الذكاء. تأكد من الإنترنت ثم حاول مرة أخرى.',
+        isConnectivity: true,
+      );
+    } on TimeoutException {
+      throw GeminiException(
+        'انتهت مهلة الاتصال بخدمة الذكاء. حاول مرة أخرى.',
+        isConnectivity: true,
+      );
+    }
+  }
+  if (geminiKey.trim().isEmpty) {
+    throw GeminiException(
+      'خدمة الذكاء غير مضبوطة في هذه النسخة. يلزم ربطها بخادم وسيط آمن قبل النشر.',
+    );
+  }
   final failures = <String>[];
   String? lastError;
 
@@ -176,10 +234,14 @@ Future<String> geminiGenerate(Map<String, dynamic> body) async {
       return null;
     } on SocketException {
       throw GeminiException(
-          'تعذر الاتصال بالإنترنت. تأكد من الشبكة ثم حاول مرة أخرى.');
+        'تعذر الاتصال بالإنترنت. تأكد من الشبكة ثم حاول مرة أخرى.',
+        isConnectivity: true,
+      );
     } on http.ClientException {
       throw GeminiException(
-          'تعذر الاتصال بخدمة Gemini. تأكد من الإنترنت ثم حاول مرة أخرى.');
+        'تعذر الاتصال بخدمة Gemini. تأكد من الإنترنت ثم حاول مرة أخرى.',
+        isConnectivity: true,
+      );
     }
   }
 
@@ -1665,6 +1727,55 @@ class HasadNotifications {
 
   static int stableId(String value) => value.hashCode.abs() % 1000000000 + 1000;
 
+  static Future<bool> scheduleOne({
+    required String id,
+    required String title,
+    required String body,
+    required DateTime at,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!(prefs.getBool('notifications') ?? true) ||
+        !at.isAfter(DateTime.now())) {
+      return false;
+    }
+    try {
+      return await _channel.invokeMethod<bool>('schedule', {
+            'id': stableId(id),
+            'title': title,
+            'body': body,
+            'epochMillis': at.millisecondsSinceEpoch,
+          }) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<void> cancelOne(String id) async {
+    try {
+      await _channel.invokeMethod<bool>('cancel', {'id': stableId(id)});
+    } catch (_) {}
+  }
+
+  static Future<void> cancelFarmReminders() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getStringList('farm_log_crops') ?? [];
+    for (final item in raw) {
+      try {
+        final decoded = jsonDecode(item);
+        if (decoded is! Map<String, dynamic>) continue;
+        final ops = decoded['ops'];
+        if (ops is! List) continue;
+        for (final op in ops.whereType<Map>()) {
+          await cancelOne('${decoded['id']}-${op['id']}');
+        }
+      } catch (_) {}
+    }
+    await cancelOne('pending-scan-retry');
+    await cancelOne('sync-retry');
+    await cancelOne('account-deletion-retry');
+  }
+
   static Future<void> scheduleFarmReminders() async {
     final prefs = await SharedPreferences.getInstance();
     if (!(prefs.getBool('notifications') ?? true)) return;
@@ -1706,7 +1817,64 @@ class HasadNotifications {
 }
 
 class SupabaseService {
+  static const _secureChannel = MethodChannel('hasad/secure_store');
+
   bool get isConfigured => supabaseUrl.isNotEmpty && supabaseAnonKey.isNotEmpty;
+
+  Future<void> _writeAccessToken(String token) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (Platform.isAndroid) {
+      final ok = await _secureChannel.invokeMethod<bool>('write', {
+        'key': 'supabase_access_token',
+        'value': token,
+      });
+      if (ok != true) {
+        throw const FormatException('تعذر حفظ الجلسة بصورة آمنة على الجهاز.');
+      }
+      await prefs.remove('supabase_access_token');
+      return;
+    }
+    // بيئات الاختبار/غير أندرويد فقط؛ نسخة أندرويد تستخدم Android Keystore.
+    await _writeAccessToken(token);
+  }
+
+  Future<String?> _readAccessToken() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (Platform.isAndroid) {
+      try {
+        final secure = await _secureChannel.invokeMethod<String>('read', {
+          'key': 'supabase_access_token',
+        });
+        if (secure != null && secure.isNotEmpty) return secure;
+      } catch (_) {
+        return null;
+      }
+      final legacy = prefs.getString('supabase_access_token');
+      if (legacy != null && legacy.isNotEmpty) {
+        try {
+          await _writeAccessToken(legacy);
+          return legacy;
+        } catch (_) {
+          await prefs.remove('supabase_access_token');
+          return null;
+        }
+      }
+      return null;
+    }
+    return prefs.getString('supabase_access_token');
+  }
+
+  Future<void> _deleteAccessToken() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('supabase_access_token');
+    if (Platform.isAndroid) {
+      try {
+        await _secureChannel.invokeMethod<bool>('delete', {
+          'key': 'supabase_access_token',
+        });
+      } catch (_) {}
+    }
+  }
 
   Map<String, String> get _headers => {
         'apikey': supabaseAnonKey,
@@ -1812,7 +1980,7 @@ class SupabaseService {
 
   Future<String?> accessToken() async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('supabase_access_token');
+    final token = await _readAccessToken();
     final expiry = prefs.getInt('supabase_expires_at') ?? 0;
     if (token == null ||
         expiry <= DateTime.now().millisecondsSinceEpoch ~/ 1000 + 30) {
@@ -1836,87 +2004,177 @@ class SupabaseService {
       }
     }
     final prefs = await SharedPreferences.getInstance();
-    await prefs.remove('supabase_access_token');
+    await _deleteAccessToken();
     await prefs.remove('supabase_expires_at');
     await prefs.remove('profile_id');
   }
 
   Future<void> queueSync(String kind, Map<String, dynamic> payload) async {
     final prefs = await SharedPreferences.getInstance();
-    final queue = prefs.getStringList('sync_outbox_local') ?? [];
-    queue.add(jsonEncode({
+    final existing = <Map<String, dynamic>>[];
+    for (final raw in prefs.getStringList('sync_outbox_local') ?? const []) {
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map<String, dynamic>) existing.add(decoded);
+      } catch (_) {}
+    }
+    final safePayload = sanitizeSensitivePayload(payload);
+    existing.add({
       'kind': kind,
       'client_event_id':
           '${DateTime.now().microsecondsSinceEpoch}-${kind.hashCode.abs()}',
-      'payload': payload,
+      'payload': safePayload is Map<String, dynamic> ? safePayload : {},
       'created_at': DateTime.now().toIso8601String(),
-    }));
-    await prefs.setStringList('sync_outbox_local', queue.take(500).toList());
+      'attempts': 0,
+    });
+    final deduped = dedupeSyncQueue(existing);
+    final kept =
+        deduped.length > 500 ? deduped.sublist(deduped.length - 500) : deduped;
+    await prefs.setStringList(
+      'sync_outbox_local',
+      kept.map(jsonEncode).toList(),
+    );
     await flushSync();
   }
 
-  Future<int> flushSync() async {
+  Future<int> flushSync({bool force = false}) async {
     if (!isConfigured) return 0;
     final token = await accessToken();
     final prefs = await SharedPreferences.getInstance();
     final ownerId = prefs.getString('profile_id');
     if (token == null || ownerId == null || ownerId.isEmpty) return 0;
-    final queue = prefs.getStringList('sync_outbox_local') ?? [];
-    if (queue.isEmpty) return 0;
-    final rows = <Map<String, dynamic>>[];
-    for (final item in queue) {
+    final queue = <Map<String, dynamic>>[];
+    for (final raw in prefs.getStringList('sync_outbox_local') ?? const []) {
       try {
-        final decoded = jsonDecode(item);
-        if (decoded is Map<String, dynamic>) {
-          rows.add({
-            'owner_id': ownerId,
-            'kind': decoded['kind']?.toString() ?? 'event',
-            'client_event_id': decoded['client_event_id']?.toString(),
-            'payload': decoded['payload'] ?? {},
-            'client_created_at': decoded['created_at'],
+        final decoded = jsonDecode(raw);
+        if (decoded is Map<String, dynamic>) queue.add(decoded);
+      } catch (_) {
+        // عنصر تالف لا يجب أن يوقف مزامنة بقية الأحداث.
+      }
+    }
+    if (queue.isEmpty) return 0;
+    final remaining = <Map<String, dynamic>>[];
+    var sent = 0;
+    var processed = 0;
+    for (final item in dedupeSyncQueue(queue)) {
+      final nextRetry =
+          DateTime.tryParse(item['next_retry_at']?.toString() ?? '');
+      if (!force && nextRetry != null && nextRetry.isAfter(DateTime.now())) {
+        remaining.add(item);
+        continue;
+      }
+      if (processed >= 50) {
+        remaining.add(item);
+        continue;
+      }
+      processed++;
+      try {
+        final response = await http
+            .post(
+              Uri.parse('$supabaseUrl/rest/v1/sync_outbox'),
+              headers: {
+                ..._headers,
+                'Authorization': 'Bearer $token',
+                'Prefer': 'return=minimal',
+              },
+              body: jsonEncode({
+                'owner_id': ownerId,
+                'kind': item['kind']?.toString() ?? 'event',
+                'client_event_id': item['client_event_id']?.toString(),
+                'payload': sanitizeSensitivePayload(item['payload'] ?? {}),
+                'client_created_at': item['created_at'],
+              }),
+            )
+            .timeout(const Duration(seconds: 20));
+        if (response.statusCode < 400 || response.statusCode == 409) {
+          sent++;
+        } else {
+          final attempts = ((item['attempts'] as num?)?.toInt() ?? 0) + 1;
+          remaining.add({
+            ...item,
+            'attempts': attempts,
+            'last_error': 'HTTP ${response.statusCode}',
+            'next_retry_at':
+                DateTime.now().add(syncBackoff(attempts)).toIso8601String(),
           });
         }
-      } catch (_) {}
+      } catch (_) {
+        final attempts = ((item['attempts'] as num?)?.toInt() ?? 0) + 1;
+        remaining.add({
+          ...item,
+          'attempts': attempts,
+          'last_error': 'network',
+          'next_retry_at':
+              DateTime.now().add(syncBackoff(attempts)).toIso8601String(),
+        });
+      }
     }
-    if (rows.isEmpty) return 0;
-    final response = await http
-        .post(
-          Uri.parse('$supabaseUrl/rest/v1/sync_outbox'),
-          headers: {
-            ..._headers,
-            'Authorization': 'Bearer $token',
-            'Prefer': 'return=minimal',
-          },
-          body: jsonEncode(rows),
-        )
-        .timeout(const Duration(seconds: 20));
-    if (response.statusCode >= 400) return 0;
-    await prefs.remove('sync_outbox_local');
-    return rows.length;
+    if (remaining.isEmpty) {
+      await prefs.remove('sync_outbox_local');
+      await HasadNotifications.cancelOne('sync-retry');
+    } else {
+      await prefs.setStringList(
+        'sync_outbox_local',
+        remaining.map(jsonEncode).toList(),
+      );
+      await HasadNotifications.scheduleOne(
+        id: 'sync-retry',
+        title: 'حصاد: مزامنة معلّقة',
+        body: 'افتح حصاد عند عودة الإنترنت لإكمال مزامنة بياناتك.',
+        at: DateTime.now().add(const Duration(hours: 2)),
+      );
+    }
+    return sent;
   }
 
-  Future<void> requestAccountDeletion() async {
-    final token = await accessToken();
+  Future<String> requestAccountDeletion() async {
     final prefs = await SharedPreferences.getInstance();
-    final ownerId = prefs.getString('profile_id');
-    if (!isConfigured || token == null || ownerId == null) {
-      throw const FormatException(
-          'سجل الدخول أولًا حتى نرسل طلب حذف الحساب والبيانات.');
+    final ownerId = prefs.getString('profile_id') ?? '';
+    final token = await accessToken();
+    if (!isConfigured || token == null || ownerId.isEmpty) {
+      await AccountDeletionQueue().enqueue(
+        ownerId: ownerId,
+        lastError: 'cloud_not_configured_or_no_session',
+      );
+      return 'queued_local';
     }
-    final response = await http
-        .post(
-          Uri.parse('$supabaseUrl/rest/v1/account_deletion_requests'),
-          headers: {
-            ..._headers,
-            'Authorization': 'Bearer $token',
-            'Prefer': 'return=minimal',
-          },
-          body: jsonEncode({'owner_id': ownerId, 'status': 'pending'}),
-        )
-        .timeout(const Duration(seconds: 20));
-    if (response.statusCode >= 400) {
-      throw const FormatException('تعذر إرسال طلب حذف الحساب الآن.');
+    try {
+      final response = await http
+          .post(
+            Uri.parse('$supabaseUrl/rest/v1/account_deletion_requests'),
+            headers: {
+              ..._headers,
+              'Authorization': 'Bearer $token',
+              'Prefer': 'return=minimal',
+            },
+            body: jsonEncode({'owner_id': ownerId, 'status': 'pending'}),
+          )
+          .timeout(const Duration(seconds: 20));
+      if (response.statusCode >= 400 && response.statusCode != 409) {
+        throw const FormatException('تعذر إرسال طلب حذف الحساب الآن.');
+      }
+      await AccountDeletionQueue().clear();
+      return 'sent';
+    } catch (error) {
+      await AccountDeletionQueue().enqueue(
+        ownerId: ownerId,
+        lastError: error.toString(),
+      );
+      await HasadNotifications.scheduleOne(
+        id: 'account-deletion-retry',
+        title: 'حصاد: طلب حذف معلّق',
+        body: 'افتح حصاد عند عودة الإنترنت لإرسال طلب حذف الحساب.',
+        at: DateTime.now().add(const Duration(hours: 2)),
+      );
+      return 'queued_local';
     }
+  }
+
+  Future<bool> flushAccountDeletionRequest() async {
+    final queued = await AccountDeletionQueue().load();
+    if (queued == null) return true;
+    final result = await requestAccountDeletion();
+    return result == 'sent';
   }
 
   Future<void> _saveProfile({
@@ -1992,6 +2250,8 @@ class _ShellState extends State<Shell> {
   void initState() {
     super.initState();
     HasadNotifications.scheduleFarmReminders();
+    SupabaseService().flushSync();
+    SupabaseService().flushAccountDeletionRequest();
   }
 
   int farmTab = 0;
@@ -2591,6 +2851,9 @@ class _HomePageState extends State<HomePage> {
                   MaterialPageRoute<void>(
                       builder: (_) => const CloudImageLibraryPage()),
                 ),
+              ),
+              LocalCompletionHomeChip(
+                onQueueSync: SupabaseService().queueSync,
               ),
             ],
           ),
@@ -3245,7 +3508,7 @@ class _HomeFeatureCard extends StatelessWidget {
   }
 }
 
-class MarketPricesPage extends StatelessWidget {
+class MarketPricesPage extends StatefulWidget {
   final VoidCallback onAdvisor;
 
   const MarketPricesPage({super.key, required this.onAdvisor});
@@ -3290,7 +3553,25 @@ class MarketPricesPage extends StatelessWidget {
   ];
 
   @override
+  State<MarketPricesPage> createState() => _MarketPricesPageState();
+}
+
+class _MarketPricesPageState extends State<MarketPricesPage> {
+  String query = '';
+
+  @override
   Widget build(BuildContext context) {
+    final normalizedQuery = normalizeArabicSearch(query);
+    bool matches(String value) =>
+        normalizedQuery.isEmpty ||
+        normalizeArabicSearch(value).contains(normalizedQuery);
+    final officialPrices = MarketPricesPage._officialPrices
+        .where((price) => matches('${price.$1} ${price.$2} ${price.$3}'))
+        .toList();
+    final wholesalePrices = MarketPricesPage._wholesalePrices
+        .where((price) => matches('${price.$1} ${price.$2}'))
+        .toList();
+    final snapshotDate = DateTime(2026, 12, 26);
     return Scaffold(
       appBar: AppBar(title: const Text('أسعار المحاصيل وعرض المحصول')),
       body: ListView(
@@ -3353,7 +3634,7 @@ class MarketPricesPage extends StatelessWidget {
             'أسعار التوريد الرسمية',
             subtitle: 'المحاصيل الاستراتيجية بمصدرها وتاريخها',
           ),
-          for (final price in _officialPrices) ...[
+          for (final price in officialPrices) ...[
             Card(
               child: ListTile(
                 leading: const CircleAvatar(
@@ -3369,13 +3650,38 @@ class MarketPricesPage extends StatelessWidget {
             ),
             const SizedBox(height: 10),
           ],
+          const SizedBox(height: 14),
+          Card(
+            color: DateTime.now().difference(snapshotDate).inDays > 7
+                ? const Color(0xFFFFF1F1)
+                : const Color(0xFFEAF5EA),
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Text(
+                'حداثة لقطة الجملة: ${priceFreshnessLabel(snapshotDate)}. الأسعار الرسمية مرتبطة بموسمها ومصدرها، وأسعار الجملة ليست تحديثًا يوميًا حيًا قبل ربط مصدر موثق.',
+                style:
+                    const TextStyle(height: 1.6, fontWeight: FontWeight.w800),
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            key: const Key('prices_search'),
+            onChanged: (value) => setState(() => query = value),
+            decoration: const InputDecoration(
+              hintText: 'ابحث عن محصول أو سعر',
+              prefixIcon: Icon(Icons.search, color: green),
+            ),
+          ),
+          if (officialPrices.isEmpty)
+            const _EmptyCard(text: 'لا توجد أسعار رسمية مطابقة للبحث.'),
           const SizedBox(height: 8),
           const SectionTitle(
             'أسعار جملة سوق العبور',
             subtitle:
                 'لقطة 26 ديسمبر 2026 من الأسعار المعلنة بسوق العبور للجملة، والمدى حسب الجودة والحجم',
           ),
-          for (final price in _wholesalePrices) ...[
+          for (final price in wholesalePrices) ...[
             Card(
               child: ListTile(
                 leading: const CircleAvatar(
@@ -3403,9 +3709,15 @@ class MarketPricesPage extends StatelessWidget {
             ),
             const SizedBox(height: 8),
           ],
-          const SizedBox(height: 8),
+          if (wholesalePrices.isEmpty)
+            const _EmptyCard(text: 'لا توجد أسعار جملة مطابقة للبحث.'),
+          const SizedBox(height: 14),
+          LocalPriceReportsSection(
+            onQueueSync: SupabaseService().queueSync,
+          ),
+          const SizedBox(height: 14),
           FilledButton.icon(
-            onPressed: onAdvisor,
+            onPressed: widget.onAdvisor,
             icon: const Icon(Icons.support_agent),
             label: const Text('اسأل مستشار حصاد عن توقيت البيع'),
           ),
@@ -4550,12 +4862,32 @@ class LibraryPage extends StatefulWidget {
 class _LibraryPageState extends State<LibraryPage> {
   String query = '';
   String category = 'الكل';
+  String qualityFilter = 'الكل';
+  Set<String> favorites = {};
 
   @override
   void initState() {
     super.initState();
     if (widget.initialCategory != null) category = widget.initialCategory!;
+    _loadFavorites();
   }
+
+  Future<void> _loadFavorites() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
+    setState(() {
+      favorites =
+          (prefs.getStringList('library_favorite_plants_v1') ?? []).toSet();
+    });
+  }
+
+  bool _hasDiseaseImage(String name) => imagesForPlant(name).any((image) {
+        final text = image.condition;
+        return text.contains('مرض') ||
+            text.contains('آفة') ||
+            text.contains('إصابة') ||
+            text.contains('نقص');
+      });
 
   @override
   Widget build(BuildContext context) {
@@ -4565,7 +4897,17 @@ class _LibraryPageState extends State<LibraryPage> {
           normalizeArabicSearch(plant.name).contains(query) ||
           normalizeArabicSearch(plant.category).contains(query) ||
           normalizeArabicSearch(plant.problems).contains(query);
-      return inCategory && inQuery;
+      final images = imagesForPlant(plant.name);
+      final inQuality = switch (qualityFilter) {
+        'المفضلة' => favorites.contains(plant.name),
+        'بصورة' => images.isNotEmpty,
+        'صورة مرض/آفة' => _hasDiseaseImage(plant.name),
+        'بيانات ناقصة' => images.isEmpty ||
+            plantingGuides[plant.name] == null ||
+            companionWeeds[plant.name] == null,
+        _ => true,
+      };
+      return inCategory && inQuery && inQuality;
     }).toList();
 
     return Scaffold(
@@ -4599,6 +4941,44 @@ class _LibraryPageState extends State<LibraryPage> {
             ),
           ),
           const SizedBox(height: 14),
+          LibraryQualityCard(
+            total: plantLibrary.length,
+            withImage: plantLibrary
+                .where((plant) => imagesForPlant(plant.name).isNotEmpty)
+                .length,
+            withDiseaseImage: plantLibrary
+                .where((plant) => _hasDiseaseImage(plant.name))
+                .length,
+            withPlantingGuide: plantLibrary
+                .where((plant) => plantingGuides[plant.name] != null)
+                .length,
+            withWeedsGuide: plantLibrary
+                .where((plant) => companionWeeds[plant.name] != null)
+                .length,
+          ),
+          const SizedBox(height: 14),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final item in const [
+                'الكل',
+                'المفضلة',
+                'بصورة',
+                'صورة مرض/آفة',
+                'بيانات ناقصة',
+              ])
+                ChoiceChip(
+                  label: Text(item),
+                  selected: qualityFilter == item,
+                  onSelected: (_) async {
+                    setState(() => qualityFilter = item);
+                    await _loadFavorites();
+                  },
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
           Wrap(
             spacing: 8,
             runSpacing: 8,
@@ -4706,6 +5086,11 @@ class PlantDetailPage extends StatelessWidget {
                 ],
               ),
             ),
+          ),
+          const SizedBox(height: 10),
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: PlantFavoriteButton(plantName: plant.name),
           ),
           if (imagesForPlant(plant.name).isNotEmpty) ...[
             const SizedBox(height: 14),
@@ -4865,6 +5250,31 @@ class PlantDetailPage extends StatelessWidget {
             ),
             const SizedBox(height: 10),
           ],
+          if (officialNotes[plant.name] != null) ...[
+            Card(
+              color: const Color(0xFFFFF8E1),
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('من المصادر الرسمية المصرية',
+                        style: TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w900,
+                            color: green)),
+                    const SizedBox(height: 8),
+                    Text(officialNotes[plant.name]!.text,
+                        style: const TextStyle(height: 1.7)),
+                    const SizedBox(height: 6),
+                    Text('المصدر: ${officialNotes[plant.name]!.source}',
+                        style: const TextStyle(color: muted, height: 1.6)),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+          ],
           if (commercialFarmGuides[plant.name] != null)
             for (final section in commercialFarmGuides[plant.name]!) ...[
               Card(
@@ -4951,9 +5361,9 @@ typedef ScanPage = PlantScannerScreen;
 
 class GeminiPlantScannerService {
   Future<Map<String, dynamic>> analyze(File image) async {
-    if (geminiKey.trim().isEmpty) {
+    if (!aiServiceConfigured) {
       throw GeminiException(
-        'مفتاح Gemini غير مضبوط في هذه النسخة. يلزم بناؤها بالمفتاح أو ربطها بخادم وسيط آمن قبل النشر.',
+        'خدمة الذكاء غير مضبوطة في هذه النسخة. يلزم ربطها بخادم وسيط آمن قبل النشر.',
       );
     }
     final bytes = await image.readAsBytes();
@@ -4968,7 +5378,7 @@ class GeminiPlantScannerService {
                     ? 'image/heif'
                     : 'image/jpeg';
     const prompt =
-        'أنت خبير نباتات ومهندس زراعي يعرف نباتات مصر والمنطقة العربية. مهمتك الأولى التعرف على النبات نفسه من الصورة حتى لو كان سليمًا، وليس البحث عن مرض فقط. يشمل التعرف المحاصيل والخضر والفواكه ونباتات الزينة والأعشاب والنباتات الطبية وحشائش الحقول، ومن أي جزء ظاهر: النبات الكامل أو الجذور أو السيقان أو الأوراق أو الأزهار أو الثمار أو البذور. اذكر في growth_stage الجزء الظاهر في الصورة ومرحلة النمو، وفي notes نبّه صراحة إذا كان النبات يشبه نباتًا آخر أو حشيشة تشبه المحصول، ولا تؤكد الاسم عند الشبه. أعد JSON فقط دون أي شرح، بالمفاتيح التالية وبالعربية البسيطة: crop_name اسم النبات بالعربي، is_healthy قيمة منطقية true أو false، disease_name اسم المرض أو الآفة أو "لا توجد إصابة ظاهرة"، severity واحدة فقط من: لا توجد، منخفضة، متوسطة، عالية، confidence رقم من 0 إلى 100 يمثل ثقة التعرف، treatment_steps مصفوفة من 3 خطوات بس، كل خطوة جملة قصيرة بالمصري السهل وفيها عمل واحد فقط، من غير إنجليزي ومن غير جرعات مبيدات محددة، prevention_tip نصيحة وقاية واحدة في جملة قصيرة بالمصري السهل، plant_type نوع النبات، growth_stage مرحلة النمو أو غير واضحة، care طريقة العناية في جملة أو جملتين بالمصري السهل، notes ملحوظة قصيرة عند عدم وضوح الصورة. إذا لم تكن الصورة نباتًا فاجعل crop_name "ليست صورة نبات" وis_healthy false وseverity متوسطة واذكر السبب في notes. لا تخترع اسمًا مؤكدًا عند الشك؛ اذكر أقرب احتمال واخفض confidence.';
+        'أنت خبير نباتات ومهندس زراعي يعرف نباتات مصر والمنطقة العربية. مهمتك الأولى التعرف على النبات نفسه من الصورة حتى لو كان سليمًا، وليس البحث عن مرض فقط. يشمل التعرف المحاصيل والخضر والفواكه ونباتات الزينة والأعشاب والنباتات الطبية وحشائش الحقول، ومن أي جزء ظاهر: النبات الكامل أو الجذور أو السيقان أو الأوراق أو الأزهار أو الثمار أو البذور. اذكر في growth_stage الجزء الظاهر في الصورة ومرحلة النمو، وفي notes نبّه صراحة إذا كان النبات يشبه نباتًا آخر أو حشيشة تشبه المحصول، ولا تؤكد الاسم عند الشبه. أعد JSON فقط دون أي شرح، بالمفاتيح التالية وبالعربية البسيطة: crop_name اسم النبات بالعربي، is_healthy قيمة منطقية true أو false، disease_name اسم المرض أو الآفة أو "لا توجد إصابة ظاهرة"، severity واحدة فقط من: لا توجد، منخفضة، متوسطة، عالية، confidence رقم من 0 إلى 100 يمثل ثقة التعرف، treatment_steps مصفوفة من 3 خطوات بس، كل خطوة جملة قصيرة بالمصري السهل وفيها عمل واحد فقط، من غير إنجليزي ومن غير جرعات مبيدات محددة، prevention_tip نصيحة وقاية واحدة في جملة قصيرة بالمصري السهل، plant_type نوع النبات، growth_stage مرحلة النمو أو غير واضحة، care طريقة العناية في جملة أو جملتين بالمصري السهل، notes ملحوظة قصيرة عند عدم وضوح الصورة. alternatives مصفوفة بحد أقصى احتمالين بديلين حقيقيين فقط، وكل عنصر فيه disease_name وconfidence من 0 إلى 100 أقل من أو تساوي الثقة الأساسية وreason سبب الشبه بجملة قصيرة وdistinguishing_check علامة واحدة تفرّق بين الاحتمالين؛ إذا لم يوجد بديل معقول اجعلها مصفوفة فارغة ولا تخترع بدائل. إذا لم تكن الصورة نباتًا فاجعل crop_name "ليست صورة نبات" وis_healthy false وseverity متوسطة واذكر السبب في notes. لا تخترع اسمًا مؤكدًا عند الشك؛ اذكر أقرب احتمال واخفض confidence.';
     final text = await geminiGenerate({
       'contents': [
         {
@@ -5072,6 +5482,11 @@ class GeminiPlantScannerService {
           : 'اعزل الجزء المصاب وراجع مهندسًا زراعيًا قبل أي رش.');
     }
 
+    final alternatives = normalizeScanAlternatives(
+      raw['alternatives'] ?? raw['alternative_diagnoses'],
+      primaryName: diseaseName,
+      primaryConfidence: confidence.round(),
+    );
     return {
       'crop_name': cropName,
       'is_healthy': isHealthy,
@@ -5087,6 +5502,11 @@ class GeminiPlantScannerService {
       'growth_stage': textValue(['growth_stage'], 'غير واضحة'),
       'care': textValue(['care'], ''),
       'notes': textValue(['notes'], ''),
+      'alternatives': alternatives.map((item) => item.toJson()).toList(),
+      'needs_clearer_photo': scanNeedsClearerPhoto(
+        confidence: confidence.round(),
+        alternatives: alternatives,
+      ),
     };
   }
 }
@@ -5113,11 +5533,15 @@ class _PlantScannerScreenState extends State<PlantScannerScreen> {
   String _noteBeforeSpeech = '';
   Map<String, dynamic>? result;
   List<Map<String, dynamic>> reports = [];
+  List<PendingScanJob> pendingJobs = [];
+  bool pendingBusy = false;
+  bool lastFailureWasConnectivity = false;
 
   @override
   void initState() {
     super.initState();
     _loadReports();
+    _loadPendingJobs();
   }
 
   @override
@@ -5144,6 +5568,128 @@ class _PlantScannerScreenState extends State<PlantScannerScreen> {
       loaded.addAll(old.map((item) => {'legacy': item}));
     }
     if (mounted) setState(() => reports = loaded);
+  }
+
+  Future<void> _loadPendingJobs() async {
+    final jobs = await PendingScanStore().load();
+    if (mounted) setState(() => pendingJobs = jobs);
+    if (jobs.isEmpty) {
+      await HasadNotifications.cancelOne('pending-scan-retry');
+    }
+  }
+
+  Future<void> _queuePendingScan() async {
+    if (image == null || pendingBusy) return;
+    setState(() => pendingBusy = true);
+    try {
+      var job = await PendingScanStore().enqueue(
+        image!,
+        note: _noteController.text,
+      );
+      if ((error ?? '').isNotEmpty) {
+        job = job.copyWith(lastError: error);
+        await PendingScanStore().update(job);
+      }
+      await _loadPendingJobs();
+      await HasadNotifications.scheduleOne(
+        id: 'pending-scan-retry',
+        title: 'حصاد: فحص مؤجل',
+        body: 'افتح حصاد عند عودة الإنترنت لإكمال فحص الصورة المحفوظة.',
+        at: DateTime.now().add(const Duration(hours: 2)),
+      );
+      if (!mounted) return;
+      setState(() {
+        error =
+            'اتحفظت الصورة بأمان على الجهاز للفحص لاحقًا (${job.id}). افتح الصفحة عند عودة الإنترنت واضغط إعادة المحاولة.';
+      });
+    } catch (e) {
+      if (mounted) {
+        setState(() => error = e.toString().replaceFirst('Exception: ', ''));
+      }
+    } finally {
+      if (mounted) setState(() => pendingBusy = false);
+    }
+  }
+
+  Future<void> _deletePendingScan(PendingScanJob job) async {
+    await PendingScanStore().remove(job.id);
+    await _loadPendingJobs();
+  }
+
+  Future<void> _retryPendingScan(PendingScanJob job) async {
+    if (pendingBusy || loading) return;
+    setState(() {
+      pendingBusy = true;
+      loading = true;
+      error = null;
+    });
+    try {
+      final parsed = await _scanner.analyze(File(job.imagePath));
+      final report = <String, dynamic>{
+        ...parsed,
+        'note': job.note,
+        'image_path': job.imagePath,
+        'saved_at': DateTime.now().toIso8601String(),
+        'deferred_scan_id': job.id,
+      };
+      final prefs = await SharedPreferences.getInstance();
+      final updated = [report, ...reports].take(50).toList();
+      await prefs.setStringList(
+        'plant_scan_reports',
+        updated.map(jsonEncode).toList(),
+      );
+      await addHistoryEvent(
+        'scan',
+        'حفظ تقرير ${report['crop_name']} في سجل الأرض',
+        '${report['disease_name']} — الخطورة ${report['severity']} — الثقة ${report['confidence']}%',
+      );
+      await PendingScanStore().remove(job.id);
+      if (!mounted) return;
+      setState(() {
+        reports = updated;
+        image = File(job.imagePath);
+        result = parsed;
+        saved = true;
+        _noteController.text = job.note;
+      });
+      await _loadPendingJobs();
+      await maybeRecordAnonymousPestReport(context, report);
+      await _showResultSheet();
+    } on GeminiException catch (e) {
+      final updatedJob = job.copyWith(
+        attempts: job.attempts + 1,
+        lastError: e.message,
+        nextRetryAt: DateTime.now().add(syncBackoff(job.attempts + 1)),
+      );
+      await PendingScanStore().update(updatedJob);
+      await _loadPendingJobs();
+      if (mounted) setState(() => error = e.message);
+    } catch (_) {
+      final updatedJob = job.copyWith(
+        attempts: job.attempts + 1,
+        lastError: 'تعذر إتمام الفحص المؤجل الآن.',
+        nextRetryAt: DateTime.now().add(syncBackoff(job.attempts + 1)),
+      );
+      await PendingScanStore().update(updatedJob);
+      await _loadPendingJobs();
+      if (mounted) {
+        setState(() => error = 'تعذر إتمام الفحص المؤجل الآن. حاول لاحقًا.');
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          pendingBusy = false;
+          loading = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _retryAllPendingScans() async {
+    for (final job in List<PendingScanJob>.of(pendingJobs)) {
+      await _retryPendingScan(job);
+      if (error != null) break;
+    }
   }
 
   Future<void> _pick(ImageSource source) async {
@@ -5181,14 +5727,25 @@ class _PlantScannerScreenState extends State<PlantScannerScreen> {
     try {
       final parsed = await _scanner.analyze(image!);
       if (!mounted) return;
-      setState(() => result = parsed);
+      setState(() {
+        result = parsed;
+        lastFailureWasConnectivity = false;
+      });
       await _showResultSheet();
     } on GeminiException catch (e) {
-      if (mounted) setState(() => error = e.message);
+      if (mounted) {
+        setState(() {
+          error = e.message;
+          lastFailureWasConnectivity = e.isConnectivity;
+        });
+      }
     } on SocketException {
       if (mounted) {
-        setState(() => error =
-            'لا يوجد اتصال بالإنترنت. الفحص يحتاج إنترنت، لكن التقارير المحفوظة تعمل دون إنترنت.');
+        setState(() {
+          error =
+              'لا يوجد اتصال بالإنترنت. تقدر تحفظ الصورة للفحص لاحقًا، والتقارير المحفوظة تعمل دون إنترنت.';
+          lastFailureWasConnectivity = true;
+        });
       }
     } catch (_) {
       if (mounted) {
@@ -5548,11 +6105,26 @@ class _PlantScannerScreenState extends State<PlantScannerScreen> {
                   color: const Color(0xFFFFF1F1),
                   child: Padding(
                     padding: const EdgeInsets.all(16),
-                    child: Text(error!,
-                        style: const TextStyle(
-                            color: Color(0xFF9B2226),
-                            fontWeight: FontWeight.w800,
-                            height: 1.6)),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(error!,
+                            style: const TextStyle(
+                                color: Color(0xFF9B2226),
+                                fontWeight: FontWeight.w800,
+                                height: 1.6)),
+                        if (image != null) ...[
+                          const SizedBox(height: 12),
+                          OutlinedButton.icon(
+                            onPressed: pendingBusy ? null : _queuePendingScan,
+                            icon: const Icon(Icons.schedule_outlined),
+                            label: Text(lastFailureWasConnectivity
+                                ? 'حفظ الصورة للفحص عند عودة الإنترنت'
+                                : 'حفظ الصورة للفحص لاحقًا'),
+                          ),
+                        ],
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -5570,6 +6142,66 @@ class _PlantScannerScreenState extends State<PlantScannerScreen> {
                   ),
                 ),
               ),
+            ],
+            if (pendingJobs.isNotEmpty) ...[
+              const SizedBox(height: 22),
+              const SectionTitle(
+                'فحوص مؤجلة دون إنترنت',
+                subtitle:
+                    'الصور محفوظة داخل التطبيق على الجهاز. أعد المحاولة عند عودة الإنترنت؛ لا تُرسل تلقائيًا في الخلفية.',
+              ),
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: OutlinedButton.icon(
+                  onPressed: pendingBusy ? null : _retryAllPendingScans,
+                  icon: const Icon(Icons.cloud_upload_outlined),
+                  label: const Text('إعادة محاولة الكل'),
+                ),
+              ),
+              const SizedBox(height: 10),
+              for (final job in pendingJobs)
+                Card(
+                  child: ListTile(
+                    leading: ClipRRect(
+                      borderRadius: BorderRadius.circular(10),
+                      child: Image.file(
+                        File(job.imagePath),
+                        width: 52,
+                        height: 52,
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, __, ___) =>
+                            const Icon(Icons.broken_image_outlined),
+                      ),
+                    ),
+                    title: Text(
+                      'فحص محفوظ ${formatDate(job.createdAt.toIso8601String())}',
+                      style: const TextStyle(fontWeight: FontWeight.w900),
+                    ),
+                    subtitle: Text(
+                      'محاولات: ${job.attempts}${job.note.isEmpty ? '' : '\n${job.note}'}${job.lastError.isEmpty ? '' : '\nآخر خطأ: ${job.lastError}'}',
+                    ),
+                    isThreeLine:
+                        job.note.isNotEmpty || job.lastError.isNotEmpty,
+                    trailing: Wrap(
+                      spacing: 4,
+                      children: [
+                        IconButton(
+                          tooltip: 'إعادة الفحص',
+                          onPressed:
+                              pendingBusy ? null : () => _retryPendingScan(job),
+                          icon: const Icon(Icons.refresh, color: green),
+                        ),
+                        IconButton(
+                          tooltip: 'حذف الفحص المؤجل',
+                          onPressed: pendingBusy
+                              ? null
+                              : () => _deletePendingScan(job),
+                          icon: const Icon(Icons.delete_outline),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
             ],
             if (reports.isNotEmpty) ...[
               const SizedBox(height: 22),
@@ -5676,6 +6308,54 @@ class _ScanResultContent extends StatelessWidget {
         _ResultLine('المرض أو الآفة', '${result['disease_name'] ?? '-'}'),
         _ResultLine('درجة الخطورة', '${result['severity'] ?? '-'}'),
         _ResultLine('درجة الثقة في التعرف', '${result['confidence'] ?? '-'}%'),
+        if ((result['alternatives'] as List? ?? []).isNotEmpty) ...[
+          const SizedBox(height: 8),
+          const Text(
+            'احتمالات بديلة — لا تعالج على أساسها وحدها',
+            style: TextStyle(fontSize: 17, fontWeight: FontWeight.w900),
+          ),
+          const SizedBox(height: 8),
+          for (final raw in (result['alternatives'] as List))
+            if (raw is Map)
+              Card(
+                color: const Color(0xFFFFF8E1),
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${raw['disease_name'] ?? 'احتمال بديل'} — ${raw['confidence'] ?? '-'}%',
+                        style: const TextStyle(fontWeight: FontWeight.w900),
+                      ),
+                      if ((raw['reason'] ?? '').toString().isNotEmpty)
+                        Text('سبب الشبه: ${raw['reason']}',
+                            style: const TextStyle(height: 1.55)),
+                      if ((raw['distinguishing_check'] ?? '')
+                          .toString()
+                          .isNotEmpty)
+                        Text(
+                          'علامة تفرّق: ${raw['distinguishing_check']}',
+                          style: const TextStyle(height: 1.55),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+        ],
+        if (result['needs_clearer_photo'] == true) ...[
+          const SizedBox(height: 8),
+          const Card(
+            color: Color(0xFFFFF1F1),
+            child: Padding(
+              padding: EdgeInsets.all(14),
+              child: Text(
+                'الثقة غير كافية أو الاحتمالات متقاربة. صوّر الورقة من فوق ومن تحت، وقرّب من العرض، وصوّر النبات كله قبل أي علاج.',
+                style: TextStyle(fontWeight: FontWeight.w900, height: 1.6),
+              ),
+            ),
+          ),
+        ],
         const Divider(height: 28),
         const Text('خطوات العلاج المبسطة',
             style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900)),
@@ -5849,6 +6529,10 @@ class _CalculatorState extends State<CalculatorPage> {
   String irrigation = 'غمر';
   final area = TextEditingController(text: '1');
   final age = TextEditingController(text: '30');
+  final soilN = TextEditingController();
+  final soilP = TextEditingController();
+  final soilK = TextEditingController();
+  IrrigationEstimate? estimate;
   List<List<String>> rows = [];
   List<String> saved = [];
 
@@ -5862,6 +6546,9 @@ class _CalculatorState extends State<CalculatorPage> {
   void dispose() {
     area.dispose();
     age.dispose();
+    soilN.dispose();
+    soilP.dispose();
+    soilK.dispose();
     super.dispose();
   }
 
@@ -5889,43 +6576,48 @@ class _CalculatorState extends State<CalculatorPage> {
     var feddan = areaValue;
     if (unit == 'قيراط') feddan /= 24;
     if (unit == 'هكتار') feddan *= 2.381;
-    final ageDays = parsedAge;
-    final ratio = crop.days == 0 ? 0 : ageDays / crop.days;
-    final growth = ratio < .2
-        ? .65
-        : ratio < .7
-            ? 1.0
-            : ratio < .9
-                ? .85
-                : .55;
-    final soilWater = soil == 'رملية'
-        ? 1.2
-        : soil == 'طينية'
-            ? .85
-            : 1.0;
-    final soilFert = soil == 'رملية'
-        ? 1.15
-        : soil == 'طينية'
-            ? .95
-            : 1.0;
-    final irrigationFactor = irrigation == 'تنقيط'
-        ? .7
-        : irrigation == 'رش'
-            ? .85
-            : 1.15;
-    final weeks = (crop.days / 7).ceil();
-    final weeklyWater =
-        crop.water * feddan * soilWater * irrigationFactor * growth;
+    double credit(TextEditingController controller) =>
+        double.tryParse(
+          normalizeDigits(controller.text).trim().replaceAll(',', '.'),
+        ) ??
+        0;
+    final calculated = calculateIrrigationEstimate(
+      areaFeddan: feddan,
+      ageDays: parsedAge,
+      cropDurationDays: crop.days,
+      baseWeeklyWaterPerFeddan: crop.water,
+      nitrogenKgPerFeddanSeason: crop.n,
+      phosphorusKgPerFeddanSeason: crop.p,
+      potassiumKgPerFeddanSeason: crop.k,
+      soil: soil,
+      irrigation: irrigation,
+      soilNitrogenCreditKgPerFeddan: credit(soilN),
+      soilPhosphorusCreditKgPerFeddan: credit(soilP),
+      soilPotassiumCreditKgPerFeddan: credit(soilK),
+    );
+    estimate = calculated;
+    String nutrient(double perFeddan, double total) =>
+        '${perFeddan.toStringAsFixed(1)} / إجمالي ${total.toStringAsFixed(1)}';
     rows = [
       for (int week = 1; week <= 4; week++)
         [
           'الأسبوع $week',
-          '${weeklyWater.toStringAsFixed(0)} م³',
-          (crop.n * soilFert / weeks).toStringAsFixed(1),
-          (crop.p * soilFert / weeks).toStringAsFixed(1),
-          (crop.k * soilFert / weeks).toStringAsFixed(1),
+          '${calculated.weeklyWaterM3.toStringAsFixed(0)} م³',
+          nutrient(
+            calculated.nitrogenKgPerFeddanWeek,
+            calculated.nitrogenKgTotalWeek,
+          ),
+          nutrient(
+            calculated.phosphorusKgPerFeddanWeek,
+            calculated.phosphorusKgTotalWeek,
+          ),
+          nutrient(
+            calculated.potassiumKgPerFeddanWeek,
+            calculated.potassiumKgTotalWeek,
+          ),
         ],
     ];
+    final weeklyWater = calculated.weeklyWaterM3;
     final summary =
         '${crop.name} | ${feddan.toStringAsFixed(2)} فدان | $soil | $irrigation | ماء أسبوعي ${weeklyWater.toStringAsFixed(0)} م³';
     saved = [summary, ...saved].take(10).toList();
@@ -6030,6 +6722,59 @@ class _CalculatorState extends State<CalculatorPage> {
                       ),
                     ],
                   ),
+                  const SizedBox(height: 14),
+                  const Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: Text(
+                      'من تحليل التربة عندك — اختياري (كجم/فدان للموسم)',
+                      style: TextStyle(fontWeight: FontWeight.w900),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: soilN,
+                          keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true),
+                          textDirection: TextDirection.ltr,
+                          textAlign: TextAlign.right,
+                          decoration:
+                              const InputDecoration(labelText: 'نيتروجين'),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: soilP,
+                          keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true),
+                          textDirection: TextDirection.ltr,
+                          textAlign: TextAlign.right,
+                          decoration:
+                              const InputDecoration(labelText: 'فوسفور'),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: soilK,
+                          keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true),
+                          textDirection: TextDirection.ltr,
+                          textAlign: TextAlign.right,
+                          decoration:
+                              const InputDecoration(labelText: 'بوتاسيوم'),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  const Text(
+                    'سيبها فاضية لو ما عندكش تحليل. الحاسبة مش هتفترض قيم من عندها.',
+                    style: TextStyle(color: muted, height: 1.55),
+                  ),
                   const SizedBox(height: 16),
                   SizedBox(
                     width: double.infinity,
@@ -6043,8 +6788,20 @@ class _CalculatorState extends State<CalculatorPage> {
               ),
             ),
           ),
-          if (rows.isNotEmpty) ...[
+          if (rows.isNotEmpty && estimate != null) ...[
             const SizedBox(height: 16),
+            Card(
+              color: const Color(0xFFEAF5EA),
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Text(
+                  'مرحلة النمو: ${estimate!.growthStage} • عامل النمو ${estimate!.growthFactor.toStringAsFixed(2)} • عامل ماء التربة ${estimate!.soilWaterFactor.toStringAsFixed(2)} • عامل سماد التربة ${estimate!.soilFertilizerFactor.toStringAsFixed(2)} • عامل الري ${estimate!.irrigationFactor.toStringAsFixed(2)}.\nأعمدة العناصر: كجم/فدان/أسبوع ثم إجمالي المساحة/أسبوع.',
+                  style: const TextStyle(
+                      height: 1.65, fontWeight: FontWeight.w800),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
             Card(
               child: SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
@@ -6065,11 +6822,11 @@ class _CalculatorState extends State<CalculatorPage> {
                 ),
               ),
             ),
-            const Padding(
-              padding: EdgeInsets.only(top: 10),
+            Padding(
+              padding: const EdgeInsets.only(top: 10),
               child: Text(
-                'أرقام استرشادية تحتاج معايرة حسب المحافظة والصنف والطقس وتحليل التربة وطريقة الري.',
-                style: TextStyle(color: muted, height: 1.6),
+                estimate!.warnings.join('\n'),
+                style: const TextStyle(color: muted, height: 1.6),
               ),
             ),
           ],
@@ -6282,7 +7039,7 @@ class _AdvisorState extends State<AdvisorPage> {
       ];
       loading = true;
     });
-    if (geminiKey.isEmpty) {
+    if (!aiServiceConfigured) {
       setState(() {
         messages = [
           ...messages,
@@ -6590,6 +7347,7 @@ class _ProfilePageState extends State<ProfilePage> {
   String name = '';
   String phone = '';
   bool notifications = true;
+  LocalAccountDeletionRequest? pendingDeletion;
 
   @override
   void initState() {
@@ -6599,11 +7357,13 @@ class _ProfilePageState extends State<ProfilePage> {
 
   Future<void> _load() async {
     final prefs = await SharedPreferences.getInstance();
+    final deletion = await AccountDeletionQueue().load();
     if (!mounted) return;
     setState(() {
       name = prefs.getString('profile_name') ?? '';
       phone = prefs.getString('profile_phone') ?? '';
       notifications = prefs.getBool('notifications') ?? true;
+      pendingDeletion = deletion;
     });
   }
 
@@ -6701,6 +7461,8 @@ class _ProfilePageState extends State<ProfilePage> {
                   if (value) {
                     await HasadNotifications.requestPermission();
                     await HasadNotifications.scheduleFarmReminders();
+                  } else {
+                    await HasadNotifications.cancelFarmReminders();
                   }
                   if (mounted) setState(() => notifications = value);
                 },
@@ -6738,6 +7500,64 @@ class _ProfilePageState extends State<ProfilePage> {
             ],
           ),
         ),
+        if (pendingDeletion != null) ...[
+          const SizedBox(height: 18),
+          Card(
+            color: const Color(0xFFFFF4D6),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'طلب حذف الحساب محفوظ على الجهاز',
+                    style: TextStyle(fontWeight: FontWeight.w900, fontSize: 17),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'لم يصل إلى الخادم بعد. افتح التطبيق عند عودة الإنترنت وتفعيل الحسابات، أو ألغِ الطلب المحلي. تاريخ الطلب: ${formatDate(pendingDeletion!.requestedAt.toIso8601String())}',
+                    style: const TextStyle(height: 1.6),
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: () async {
+                          final sent = await SupabaseService()
+                              .flushAccountDeletionRequest();
+                          await _load();
+                          if (context.mounted) {
+                            _showMessage(
+                              context,
+                              'طلب حذف الحساب',
+                              sent
+                                  ? 'وصل طلب حذف الحساب إلى الخادم.'
+                                  : 'لسه الطلب محفوظ على الجهاز لحد ما يتوفر اتصال وحساب سحابي.',
+                            );
+                          }
+                        },
+                        icon: const Icon(Icons.cloud_upload_outlined),
+                        label: const Text('محاولة الإرسال الآن'),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: () async {
+                          await AccountDeletionQueue().clear();
+                          await HasadNotifications.cancelOne(
+                              'account-deletion-retry');
+                          await _load();
+                        },
+                        icon: const Icon(Icons.undo_outlined),
+                        label: const Text('إلغاء الطلب المحلي'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
         const SizedBox(height: 18),
         OutlinedButton.icon(
           onPressed: () async {
@@ -6754,16 +7574,16 @@ class _ProfilePageState extends State<ProfilePage> {
         const SizedBox(height: 10),
         OutlinedButton.icon(
           onPressed: () async {
-            try {
-              await SupabaseService().requestAccountDeletion();
-              if (context.mounted) {
-                _showMessage(context, 'طلب حذف الحساب',
-                    'وصل طلب حذف الحساب والبيانات. سيتم تنفيذه من الخادم بعد التحقق، ولا يمكن التراجع بعد الحذف النهائي.');
-              }
-            } on FormatException catch (error) {
-              if (context.mounted) {
-                _showMessage(context, 'طلب حذف الحساب', error.message);
-              }
+            final result = await SupabaseService().requestAccountDeletion();
+            await _load();
+            if (context.mounted) {
+              _showMessage(
+                context,
+                'طلب حذف الحساب',
+                result == 'sent'
+                    ? 'وصل طلب حذف الحساب والبيانات. سيتم تنفيذه من الخادم بعد التحقق، ولا يمكن التراجع بعد الحذف النهائي.'
+                    : 'اتحفظ طلب حذف الحساب على الجهاز لأنه لا يوجد اتصال أو حساب سحابي مفعّل الآن. هيظهر هنا لحد ما يتبعت أو تلغيه.',
+              );
             }
           },
           icon: const Icon(Icons.person_remove_outlined, color: Colors.red),
@@ -6773,12 +7593,51 @@ class _ProfilePageState extends State<ProfilePage> {
         const SizedBox(height: 10),
         OutlinedButton.icon(
           onPressed: () async {
+            final queued = await AccountDeletionQueue().load();
+            if (!context.mounted) return;
+            final confirmed = await showDialog<bool>(
+              context: context,
+              builder: (dialogContext) => AlertDialog(
+                title: const Text('حذف البيانات المحلية؟'),
+                content: Text(
+                  queued == null
+                      ? 'هيتحذف سجل الأرض والفحوص المؤجلة والأسئلة والأسعار المحلية والإعدادات من الجهاز. لا يمكن التراجع.'
+                      : 'هيتحذف كل شيء محلي ما عدا طلب حذف الحساب المعلّق، عشان يقدر يوصل للخادم لاحقًا. لو عاوز تلغيه استخدم زر إلغاء الطلب المحلي الأول.',
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(dialogContext, false),
+                    child: const Text('إلغاء'),
+                  ),
+                  FilledButton(
+                    onPressed: () => Navigator.pop(dialogContext, true),
+                    child: const Text('حذف نهائي'),
+                  ),
+                ],
+              ),
+            );
+            if (confirmed != true) return;
+            await PendingScanStore().clear();
+            await CommunityStore().clear();
+            await SupabaseService().signOut();
             final prefs = await SharedPreferences.getInstance();
             await prefs.clear();
+            if (queued != null) {
+              await AccountDeletionQueue().enqueue(
+                ownerId: queued.ownerId,
+                lastError: queued.lastError,
+              );
+            }
+            await HasadNotifications.cancelFarmReminders();
             await _load();
             if (context.mounted) {
               _showMessage(
-                  context, 'تم الحذف', 'حُذفت البيانات المحلية من هذا الجهاز.');
+                context,
+                'تم الحذف',
+                queued == null
+                    ? 'حُذفت البيانات المحلية والصور المؤجلة من هذا الجهاز.'
+                    : 'حُذفت البيانات المحلية، وفضل طلب حذف الحساب المعلّق بس عشان يتبعت لاحقًا.',
+              );
             }
           },
           icon: const Icon(Icons.delete_outline, color: Colors.red),
@@ -6909,6 +7768,8 @@ class _AuthPageState extends State<AuthPage> {
         signup ? 'إنشاء حساب' : 'تسجيل دخول',
         normalizedPhone,
       );
+      await service.flushSync(force: true);
+      await service.flushAccountDeletionRequest();
       if (!mounted) return;
       final hasSession = data['session'] is Map<String, dynamic> ||
           data['access_token'] != null;
