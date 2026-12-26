@@ -2,7 +2,6 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:hasad/main.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -10,7 +9,6 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   setUp(() {
-    GoogleFonts.config.allowRuntimeFetching = false;
     SharedPreferences.setMockInitialValues({
       'farm_log_crops': [
         jsonEncode({
@@ -74,16 +72,16 @@ void main() {
 
     await openChip(tester, 'مكتبة النباتات', 'مكتبة النباتات');
     await openChip(tester, 'سجلّي الزراعي', 'سجلّي الزراعي');
-    await openChip(tester, 'خريطة آفات المنطقة', 'خريطة آفات المنطقة');
+    await openChip(tester, 'بورصة حصاد', 'البورصة الزراعية');
     await openChip(tester, 'المعدات والعمالة', 'المعدات والعمالة');
     await openChip(tester, 'لاندسكيب وحدائق', 'تنسيق الحدائق والفيلات');
+    await openChip(tester, 'خريطة آفات المنطقة', 'خريطة آفات المنطقة');
     await openChip(tester, 'الاستشعار عن بعد', 'الاستشعار عن بُعد');
-    await openChip(tester, 'بورصة حصاد', 'البورصة الزراعية');
     await openChip(tester, 'التوأم الرقمي', 'التوأم الرقمي');
     await openChip(tester, 'ربحية المحصول', 'حاسبة الربحية');
     await openChip(tester, 'مقارنة النمو', 'مقارنة النمو');
     await openChip(tester, 'التقاوي المعتمدة', 'التقاوي المعتمدة');
-    await openChip(tester, 'مكتبة الصور السحابية', 'مكتبة الصور');
+    await openChip(tester, 'مكتبة الصور', 'مكتبة الصور');
   });
 
   testWidgets('التنبيهات والأسعار وعرض المحصول والحساب تعمل', (tester) async {
@@ -96,6 +94,10 @@ void main() {
     await tester.tap(find.byType(BackButton));
     await tester.pumpAndSettle();
 
+    await tester.scrollUntilVisible(find.text('أسعار المحاصيل'), 180,
+        scrollable: find.byType(Scrollable).first);
+    await tester.ensureVisible(find.text('أسعار المحاصيل'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('أسعار المحاصيل'));
     await tester.pumpAndSettle();
     expect(find.text('أسعار بمصدر وتاريخ، من غير تخمين'), findsOneWidget);

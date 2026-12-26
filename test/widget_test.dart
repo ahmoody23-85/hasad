@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:hasad/main.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -11,7 +10,6 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   setUp(() {
-    GoogleFonts.config.allowRuntimeFetching = false;
     SharedPreferences.setMockInitialValues({
       'farm_log_crops': [
         jsonEncode({
@@ -58,10 +56,13 @@ void main() {
     await pumpApp(tester);
 
     expect(find.textContaining('طقس اليوم'), findsOneWidget);
-    expect(find.text('محاصيلي'), findsOneWidget);
-    expect(find.text('جدول الري'), findsOneWidget);
-    expect(find.text('التسميد'), findsOneWidget);
+    expect(find.text('افحص واسأل'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('أسعار المحاصيل'), 180,
+        scrollable: find.byType(Scrollable).first);
     expect(find.text('أسعار المحاصيل'), findsOneWidget);
+    await tester.drag(find.byType(Scrollable).first, const Offset(0, 1600));
+    await tester.pumpAndSettle();
+    expect(find.text('محاصيلي'), findsOneWidget);
     expect(find.byType(BottomNavigationBar), findsOneWidget);
     expect(find.byType(FloatingActionButton), findsOneWidget);
     expect(
@@ -101,15 +102,15 @@ void main() {
         expect(pricesText.overflow, isNull);
         expect(tester.takeException(), isNull);
 
-        final featureCards = find.byType(InkWell).evaluate().where((e) {
+        final tiles = find.byType(GestureDetector).evaluate().where((e) {
           final rect = tester.getRect(find.byWidget(e.widget));
-          return rect.width > 120 && rect.height > 140;
+          return rect.width > 60 && rect.height > 100;
         }).toList();
-        expect(featureCards.length, greaterThanOrEqualTo(4));
+        expect(tiles.length, greaterThanOrEqualTo(4));
 
         await tester.drag(
           find.byType(Scrollable).first,
-          const Offset(0, 1200),
+          const Offset(0, 4000),
         );
         await tester.pumpAndSettle();
         expect(find.textContaining('طقس اليوم'), findsOneWidget);
@@ -121,6 +122,10 @@ void main() {
   testWidgets('home service cards open real sections', (tester) async {
     await pumpApp(tester);
 
+    await tester.scrollUntilVisible(find.text('محاصيلي'), 180,
+        scrollable: find.byType(Scrollable).first);
+    await tester.ensureVisible(find.text('محاصيلي'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('محاصيلي'));
     await tester.pumpAndSettle();
     expect(find.text('مزارعي ومحاصيلي'), findsOneWidget);
@@ -131,6 +136,10 @@ void main() {
       matching: find.text('الرئيسية'),
     ));
     await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.text('جدول الري'), 180,
+        scrollable: find.byType(Scrollable).first);
+    await tester.ensureVisible(find.text('جدول الري'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('جدول الري'));
     await tester.pumpAndSettle();
     expect(find.text('محاصيلك ومواعيد عملياتها'), findsOneWidget);
@@ -138,6 +147,10 @@ void main() {
     await tester.tap(find.byType(BackButton));
     await tester.pumpAndSettle();
 
+    await tester.scrollUntilVisible(find.text('التسميد'), 180,
+        scrollable: find.byType(Scrollable).first);
+    await tester.ensureVisible(find.text('التسميد'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('التسميد'));
     await tester.pumpAndSettle();
     expect(find.text('احسب احتياج محصولك'), findsOneWidget);
@@ -145,6 +158,10 @@ void main() {
     await tester.tap(find.byType(BackButton));
     await tester.pumpAndSettle();
 
+    await tester.scrollUntilVisible(find.text('أسعار المحاصيل'), 180,
+        scrollable: find.byType(Scrollable).first);
+    await tester.ensureVisible(find.text('أسعار المحاصيل'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('أسعار المحاصيل'));
     await tester.pumpAndSettle();
     expect(find.text('أسعار بمصدر وتاريخ، من غير تخمين'), findsOneWidget);
@@ -175,6 +192,8 @@ void main() {
     testWidgets('no overflow at ${size.width}x${size.height} with large text',
         (tester) async {
       await pumpApp(tester, size: size, textScale: 1.3);
+      await tester.scrollUntilVisible(find.text('محاصيلي'), 180,
+          scrollable: find.byType(Scrollable).first);
       expect(find.text('محاصيلي'), findsOneWidget);
 
       await tester.tap(find.descendant(
@@ -197,6 +216,10 @@ void main() {
   testWidgets('calculator rejects invalid area instead of misleading rows',
       (tester) async {
     await pumpApp(tester);
+    await tester.scrollUntilVisible(find.text('التسميد'), 180,
+        scrollable: find.byType(Scrollable).first);
+    await tester.ensureVisible(find.text('التسميد'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('التسميد'));
     await tester.pumpAndSettle();
 

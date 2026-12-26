@@ -16,7 +16,8 @@ void main() {
     expect(find.text('سياسة الخصوصية وحذف البيانات'), findsOneWidget);
     await tester.scrollUntilVisible(find.text('حذف الحساب والبيانات'), 300);
     expect(find.text('حذف الحساب والبيانات'), findsOneWidget);
-    await tester.scrollUntilVisible(find.text('المحتوى الإرشادي'), 300);
+    await tester.scrollUntilVisible(find.text('المحتوى الإرشادي'), 120,
+        scrollable: find.byType(Scrollable).first);
     expect(find.text('المحتوى الإرشادي'), findsOneWidget);
   });
 }

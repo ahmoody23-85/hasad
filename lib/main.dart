@@ -2709,7 +2709,7 @@ class _HomePageState extends State<HomePage> {
                           builder: (_) => const FarmLogPage()),
                     )
               ),
-              (Icons.calculate_outlined, 'حاسبة الري والتسميد',
+              (Icons.calculate_outlined, 'التسميد',
                   widget.onCalculator),
             ],
           ),
@@ -2957,7 +2957,7 @@ class _HomeGroup extends StatelessWidget {
             crossAxisCount: wide ? 6 : 4,
             mainAxisSpacing: 12,
             crossAxisSpacing: 12,
-            mainAxisExtent: 116 + ((textScale - 1) * 40).clamp(0, 32),
+            mainAxisExtent: 130 + ((textScale - 1) * 56).clamp(0, 48),
           ),
           itemBuilder: (context, i) => _HomeTile(tile: tiles[i]),
         ),
@@ -3030,9 +3030,9 @@ class _HomeTile extends StatelessWidget {
                   tile.$2,
                   maxLines: 2,
                   textAlign: TextAlign.center,
-                  overflow: TextOverflow.ellipsis,
+                  softWrap: true,
                   style: const TextStyle(
-                    fontSize: 12.5,
+                    fontSize: 12,
                     height: 1.3,
                     fontWeight: FontWeight.w900,
                     color: ink,
@@ -6733,7 +6733,7 @@ class _CalculatorState extends State<CalculatorPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('حاسبة الري والتسميد')),
+      appBar: AppBar(title: const Text('التسميد')),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
         children: [
@@ -7552,7 +7552,7 @@ class _ProfilePageState extends State<ProfilePage> {
               ),
               _SettingsTile(
                 icon: Icons.water_drop_outlined,
-                title: 'حاسبة الري والتسميد',
+                title: 'التسميد',
                 subtitle: 'جدول أسبوعي للماء وNPK',
                 onTap: widget.onCalculator,
               ),
