@@ -21,3 +21,14 @@ subprojects {
         }
     }
 }
+gradle.buildFinished { result ->
+    if (result.failure != null) {
+        def msg = result.failure.toString().replace('\n', ' | ')
+        println "::error title=GradleFailure::${msg}"
+        def cause = result.failure.cause
+        while (cause != null) {
+            println "::error title=GradleCause::${cause.toString().replace('\n', ' | ')}"
+            cause = cause.cause
+        }
+    }
+}
