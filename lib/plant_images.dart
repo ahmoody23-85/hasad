@@ -11,6 +11,12 @@ import 'plant_images_part6.dart';
 import 'plant_images_part7.dart';
 import 'plant_images_part8.dart';
 import 'plant_images_part9.dart';
+import 'plant_images_part15.dart';
+import 'plant_images_part14.dart';
+import 'plant_images_part13.dart';
+import 'plant_images_part12.dart';
+import 'plant_images_part11.dart';
+import 'plant_images_part10.dart';
 
 class PlantImage {
   final String plant; final String condition; final String author;
@@ -20,7 +26,7 @@ class PlantImage {
   Uint8List get bytes => base64Decode(_b64);
 }
 
-final plantImages = <PlantImage>[...plantImagesPart0, ...plantImagesPart1, ...plantImagesPart2, ...plantImagesPart3, ...plantImagesPart4, ...plantImagesPart5, ...plantImagesPart6, ...plantImagesPart7, ...plantImagesPart8, ...plantImagesPart9];
+final plantImages = <PlantImage>[...plantImagesPart0, ...plantImagesPart1, ...plantImagesPart2, ...plantImagesPart3, ...plantImagesPart4, ...plantImagesPart5, ...plantImagesPart6, ...plantImagesPart7, ...plantImagesPart8, ...plantImagesPart9, ...plantImagesPart10, ...plantImagesPart11, ...plantImagesPart12, ...plantImagesPart13, ...plantImagesPart14, ...plantImagesPart15];
 
 const plantImageAliases = <String, List<String>>{
   'البرسيم': ['البرسيم المصري'],
