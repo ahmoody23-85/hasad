@@ -2453,21 +2453,48 @@ class SectionTitle extends StatelessWidget {
   Widget build(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
-      child: Column(
+      child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(title,
-              style: TextStyle(
-                  color: dark ? Colors.white : ink,
-                  fontSize: 19,
-                  fontWeight: FontWeight.w800,
-                  height: 1.25)),
-          if (subtitle != null)
-            Text(subtitle!,
-                style: TextStyle(
-                    color: dark ? const Color(0xFFDCE7DA) : muted,
-                    fontSize: 12.5,
-                    height: 1.4)),
+          Container(
+            width: 6,
+            height: subtitle == null ? 28 : 44,
+            margin: const EdgeInsets.only(top: 2),
+            decoration: BoxDecoration(
+              gradient: const LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [warmGold, gold],
+              ),
+              borderRadius: BorderRadius.circular(99),
+              boxShadow: const [
+                BoxShadow(
+                    color: Color(0x66000000),
+                    blurRadius: 6,
+                    offset: Offset(0, 3)),
+              ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title,
+                    style: TextStyle(
+                        color: dark ? Colors.white : ink,
+                        fontSize: 19,
+                        fontWeight: FontWeight.w900,
+                        height: 1.25)),
+                if (subtitle != null)
+                  Text(subtitle!,
+                      style: TextStyle(
+                          color: dark ? const Color(0xFFDCE7DA) : muted,
+                          fontSize: 12.5,
+                          height: 1.4)),
+              ],
+            ),
+          ),
         ],
       ),
     );
@@ -2625,60 +2652,68 @@ class _HomePageState extends State<HomePage> {
             forecast: forecast,
             onRefresh: _loadWeather,
           ),
-          const SizedBox(height: 18),
-          const SectionTitle('الخدمات الرئيسية', dark: true),
-          GridView.builder(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            itemCount: 4,
-            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: MediaQuery.of(context).size.width >= 720 ? 4 : 2,
-              mainAxisSpacing: 14,
-              crossAxisSpacing: 14,
-              mainAxisExtent: 184 +
-                  ((MediaQuery.textScalerOf(context).scale(1) - 1) * 44)
-                      .clamp(0, 36),
+          const SizedBox(height: 16),
+          Container(
+            decoration: _raised3D(radius: 18),
+            child: TextField(
+              textInputAction: TextInputAction.search,
+              onChanged: (value) =>
+                  setState(() => query = normalizeArabicSearch(value)),
+              decoration: const InputDecoration(
+                hintText: 'ابحث عن محصول أو مرض أو آفة',
+                prefixIcon: Icon(Icons.search, color: green),
+                border: InputBorder.none,
+                enabledBorder: InputBorder.none,
+                focusedBorder: InputBorder.none,
+                filled: false,
+              ),
             ),
-            itemBuilder: (context, index) => [
-              _HomeFeatureCard(
-                asset: 'assets/icons/crops.png',
-                title: 'محاصيلي',
-                subtitle: 'مزارعك ومحاصيلك ومهامك',
-                onTap: () => widget.onNavigate(1),
+          ),
+          const SizedBox(height: 24),
+          _HomeGroup(
+            title: 'افحص واسأل',
+            subtitle: 'أهم خدمة أولًا: صوّر، اتكلم، واسأل',
+            tiles: [
+              (Icons.center_focus_strong, 'افحص نباتك', () => widget.onNavigate(2)),
+              (Icons.mic, 'طبيب الحقل الصوتي', () => widget.onNavigate(3)),
+              (Icons.support_agent, 'مستشار حصاد', () => widget.onNavigate(3)),
+              (
+                Icons.menu_book_outlined,
+                'مكتبة النباتات',
+                () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                          builder: (_) => const LibraryPage()),
+                    )
               ),
-              _HomeFeatureCard(
-                asset: 'assets/icons/irrigation.png',
-                title: 'جدول الري',
-                subtitle: 'مواعيد الري والعمليات',
-                onTap: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(builder: (_) => const FarmLogPage()),
-                ),
+            ],
+          ),
+          const SizedBox(height: 24),
+          _HomeGroup(
+            title: 'مزرعتي',
+            subtitle: 'محاصيلك ومواعيدك وحساباتك في مكان واحد',
+            tiles: [
+              (Icons.agriculture, 'محاصيلي', () => widget.onNavigate(1)),
+              (
+                Icons.event_note_outlined,
+                'سجلّي الزراعي',
+                () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                          builder: (_) => const FarmLogPage()),
+                    )
               ),
-              _HomeFeatureCard(
-                asset: 'assets/icons/fertilizer.png',
-                title: 'التسميد',
-                subtitle: 'حاسبة الماء والسماد',
-                onTap: widget.onCalculator,
+              (
+                Icons.water_drop_outlined,
+                'جدول الري',
+                () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                          builder: (_) => const FarmLogPage()),
+                    )
               ),
-              _HomeFeatureCard(
-                asset: 'assets/icons/prices.png',
-                title: 'أسعار المحاصيل',
-                subtitle: 'متابعة الأسعار ومصادرها',
-                onTap: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) => MarketPricesPage(
-                      onAdvisor: () {
-                        Navigator.of(context).pop();
-                        widget.onNavigate(3);
-                      },
-                    ),
-                  ),
-                ),
-              ),
-            ][index],
+              (Icons.calculate_outlined, 'حاسبة الري والتسميد',
+                  widget.onCalculator),
+            ],
           ),
           const SizedBox(height: 18),
-          const SizedBox(height: 0),
           _FieldStatusStrip(
             humidity: humidity,
             windSpeed: windSpeed,
@@ -2687,203 +2722,160 @@ class _HomePageState extends State<HomePage> {
               MaterialPageRoute<void>(builder: (_) => const FarmLogPage()),
             ),
           ),
-          const SizedBox(height: 16),
-          Wrap(
-            spacing: 10,
-            runSpacing: 10,
-            children: [
-              ActionChip(
-                avatar: const Icon(Icons.menu_book_outlined,
-                    color: green, size: 17),
-                label: const Text('مكتبة النباتات'),
-                backgroundColor: Colors.white,
-                side: const BorderSide(color: Color(0xFFDCE7DA)),
-                onPressed: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(builder: (_) => const LibraryPage()),
-                ),
+          const SizedBox(height: 24),
+          _HomeGroup(
+            title: 'السوق والخدمات',
+            subtitle: 'أسعار موثقة وبيع وخدمات للمزرعة والحديقة',
+            tiles: [
+              (
+                Icons.price_change_outlined,
+                'أسعار المحاصيل',
+                () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => MarketPricesPage(
+                          onAdvisor: () {
+                            Navigator.of(context).pop();
+                            widget.onNavigate(3);
+                          },
+                        ),
+                      ),
+                    )
               ),
-              ActionChip(
-                avatar: const Icon(Icons.support_agent, color: green, size: 17),
-                label: const Text('مستشار حصاد'),
-                backgroundColor: Colors.white,
-                side: const BorderSide(color: Color(0xFFDCE7DA)),
-                onPressed: () => widget.onNavigate(3),
+              (
+                Icons.storefront_outlined,
+                'بورصة حصاد',
+                () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                          builder: (_) => const ExchangePage()),
+                    )
               ),
-              ActionChip(
-                avatar: const Icon(Icons.event_note_outlined,
-                    color: green, size: 17),
-                label: const Text('سجلّي الزراعي'),
-                backgroundColor: Colors.white,
-                side: const BorderSide(color: Color(0xFFDCE7DA)),
-                onPressed: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(builder: (_) => const FarmLogPage()),
-                ),
+              (
+                Icons.construction_outlined,
+                'المعدات والعمالة',
+                () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                          builder: (_) => const EquipmentPage()),
+                    )
               ),
-              ActionChip(
-                avatar: const Icon(Icons.center_focus_strong,
-                    color: green, size: 17),
-                label: const Text('التعرف على النبات'),
-                backgroundColor: Colors.white,
-                side: const BorderSide(color: Color(0xFFDCE7DA)),
-                onPressed: () => widget.onNavigate(2),
-              ),
-              ActionChip(
-                avatar: const Icon(Icons.mic, color: green, size: 17),
-                label: const Text('طبيب الحقل الصوتي'),
-                backgroundColor: const Color(0xFFEAF5EA),
-                side: BorderSide.none,
-                onPressed: () => widget.onNavigate(3),
-              ),
-              ActionChip(
-                avatar: const Icon(Icons.map_outlined, color: green, size: 17),
-                label: const Text('خريطة آفات المنطقة'),
-                backgroundColor: const Color(0xFFFFF3E0),
-                side: BorderSide.none,
-                onPressed: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(builder: (_) => const PestMapPage()),
-                ),
-              ),
-              ActionChip(
-                avatar: const Icon(Icons.agriculture, color: green, size: 17),
-                label: const Text('المعدات والعمالة'),
-                backgroundColor: Colors.white,
-                side: const BorderSide(color: Color(0xFFDCE7DA)),
-                onPressed: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                      builder: (_) => const EquipmentPage()),
-                ),
-              ),
-              ActionChip(
-                avatar: const Icon(Icons.yard_outlined, color: green, size: 17),
-                label: const Text('لاندسكيب وحدائق'),
-                backgroundColor: Colors.white,
-                side: const BorderSide(color: Color(0xFFDCE7DA)),
-                onPressed: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                      builder: (_) => const LandscapingPage()),
-                ),
-              ),
-              ActionChip(
-                avatar: const Icon(Icons.satellite_alt, color: green, size: 17),
-                label: const Text('الاستشعار عن بعد'),
-                backgroundColor: Colors.white,
-                side: const BorderSide(color: Color(0xFFDCE7DA)),
-                onPressed: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                      builder: (_) => const RemoteSensingPage()),
-                ),
-              ),
-              ActionChip(
-                avatar: const Icon(Icons.storefront_outlined,
-                    color: green, size: 17),
-                label: const Text('بورصة حصاد'),
-                backgroundColor: const Color(0xFFFFF8E1),
-                side: BorderSide.none,
-                onPressed: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(builder: (_) => const ExchangePage()),
-                ),
-              ),
-              ActionChip(
-                avatar: const Icon(Icons.hub_outlined, color: green, size: 17),
-                label: const Text('التوأم الرقمي'),
-                backgroundColor: Colors.white,
-                side: const BorderSide(color: Color(0xFFDCE7DA)),
-                onPressed: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                      builder: (_) => const DigitalTwinPage()),
-                ),
-              ),
-              ActionChip(
-                avatar: const Icon(Icons.calculate_outlined,
-                    color: green, size: 17),
-                label: const Text('ربحية المحصول'),
-                backgroundColor: Colors.white,
-                side: const BorderSide(color: Color(0xFFDCE7DA)),
-                onPressed: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                      builder: (_) => const ProfitabilityPage()),
-                ),
-              ),
-              ActionChip(
-                avatar: const Icon(Icons.photo_library_outlined,
-                    color: green, size: 17),
-                label: const Text('مقارنة النمو'),
-                backgroundColor: Colors.white,
-                side: const BorderSide(color: Color(0xFFDCE7DA)),
-                onPressed: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                      builder: (_) => const GrowthComparisonPage()),
-                ),
-              ),
-              ActionChip(
-                avatar:
-                    const Icon(Icons.verified_outlined, color: green, size: 17),
-                label: const Text('التقاوي المعتمدة'),
-                backgroundColor: Colors.white,
-                side: const BorderSide(color: Color(0xFFDCE7DA)),
-                onPressed: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                      builder: (_) => const CertifiedSeedsPage()),
-                ),
-              ),
-              ActionChip(
-                avatar: const Icon(Icons.landscape_outlined,
-                    color: green, size: 17),
-                label: const Text('الأراضي الصحراوية والجديدة'),
-                backgroundColor: const Color(0xFFFFF8E1),
-                side: BorderSide.none,
-                onPressed: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                      builder: (_) => DesertLandsPage(
-                            onCalculator: widget.onCalculator,
-                            onLibrary: () => Navigator.of(context).push(
-                              MaterialPageRoute<void>(
-                                  builder: (_) => const LibraryPage()),
-                            ),
-                          )),
-                ),
-              ),
-              ActionChip(
-                avatar: const Icon(Icons.park_outlined, color: green, size: 17),
-                label: const Text('مزارع النخيل والعنب'),
-                backgroundColor: const Color(0xFFEAF5EA),
-                side: BorderSide.none,
-                onPressed: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                      builder: (_) => PalmGrapePage(
-                            onCalculator: widget.onCalculator,
-                            onLibrary: () => Navigator.of(context).push(
-                              MaterialPageRoute<void>(
-                                  builder: (_) => const LibraryPage()),
-                            ),
-                          )),
-                ),
-              ),
-              ActionChip(
-                avatar:
-                    const Icon(Icons.cloud_outlined, color: green, size: 17),
-                label: const Text('مكتبة الصور السحابية'),
-                backgroundColor: Colors.white,
-                side: const BorderSide(color: Color(0xFFDCE7DA)),
-                onPressed: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                      builder: (_) => const CloudImageLibraryPage()),
-                ),
-              ),
-              LocalCompletionHomeChip(
-                onQueueSync: SupabaseService().queueSync,
+              (
+                Icons.yard_outlined,
+                'لاندسكيب وحدائق',
+                () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                          builder: (_) => const LandscapingPage()),
+                    )
               ),
             ],
           ),
-          const SizedBox(height: 20),
-          TextField(
-            textInputAction: TextInputAction.search,
-            onChanged: (value) =>
-                setState(() => query = normalizeArabicSearch(value)),
-            decoration: const InputDecoration(
-              hintText: 'ابحث عن محصول أو مرض أو آفة',
-              prefixIcon: Icon(Icons.search, color: green),
-            ),
+          const SizedBox(height: 24),
+          _HomeGroup(
+            title: 'أدوات ذكية',
+            subtitle: 'تنبيه وتحليل وتخطيط قبل القرار',
+            tiles: [
+              (
+                Icons.map_outlined,
+                'خريطة آفات المنطقة',
+                () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                          builder: (_) => const PestMapPage()),
+                    )
+              ),
+              (
+                Icons.satellite_alt,
+                'الاستشعار عن بعد',
+                () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                          builder: (_) => const RemoteSensingPage()),
+                    )
+              ),
+              (
+                Icons.hub_outlined,
+                'التوأم الرقمي',
+                () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                          builder: (_) => const DigitalTwinPage()),
+                    )
+              ),
+              (
+                Icons.trending_up_outlined,
+                'ربحية المحصول',
+                () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                          builder: (_) => const ProfitabilityPage()),
+                    )
+              ),
+              (
+                Icons.photo_library_outlined,
+                'مقارنة النمو',
+                () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                          builder: (_) => const GrowthComparisonPage()),
+                    )
+              ),
+              (
+                Icons.verified_outlined,
+                'التقاوي المعتمدة',
+                () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                          builder: (_) => const CertifiedSeedsPage()),
+                    )
+              ),
+              (
+                Icons.groups_outlined,
+                'مجتمع المزارعين',
+                () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => CommunityPage(
+                            onQueueSync: SupabaseService().queueSync),
+                      ),
+                    )
+              ),
+              (
+                Icons.cloud_outlined,
+                'مكتبة الصور',
+                () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                          builder: (_) => const CloudImageLibraryPage()),
+                    )
+              ),
+            ],
+          ),
+          const SizedBox(height: 24),
+          _HomeGroup(
+            title: 'استكشاف ومعرفة',
+            subtitle: 'أراضٍ جديدة ومزارع خاصة',
+            tiles: [
+              (
+                Icons.landscape_outlined,
+                'الأراضي الصحراوية والجديدة',
+                () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => DesertLandsPage(
+                          onCalculator: widget.onCalculator,
+                          onLibrary: () => Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                                builder: (_) => const LibraryPage()),
+                          ),
+                        ),
+                      ),
+                    )
+              ),
+              (
+                Icons.park_outlined,
+                'مزارع النخيل والعنب',
+                () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => PalmGrapePage(
+                          onCalculator: widget.onCalculator,
+                          onLibrary: () => Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                                builder: (_) => const LibraryPage()),
+                          ),
+                        ),
+                      ),
+                    )
+              ),
+            ],
           ),
           const SizedBox(height: 26),
           const SectionTitle('محاصيل الموسم',
@@ -2898,27 +2890,6 @@ class _HomePageState extends State<HomePage> {
                     separatorBuilder: (_, index) => const SizedBox(width: 12),
                     itemBuilder: (context, i) => _CropCard(crop: crops[i]),
                   ),
-          ),
-          const SizedBox(height: 26),
-          const SectionTitle('مكتبة النباتات',
-              subtitle: 'محاصيل وخضر وفواكه ونباتات زينة وأعشاب', dark: true),
-          Wrap(
-            spacing: 10,
-            runSpacing: 10,
-            children: [
-              for (final category in plantCategories)
-                ActionChip(
-                  avatar:
-                      const Icon(Icons.eco_outlined, color: green, size: 16),
-                  label: Text(category),
-                  backgroundColor: const Color(0xFFEAF5EA),
-                  side: BorderSide.none,
-                  onPressed: () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                        builder: (_) => LibraryPage(initialCategory: category)),
-                  ),
-                ),
-            ],
           ),
           const SizedBox(height: 26),
           const SectionTitle('أمراض وآفات شائعة',
@@ -2955,6 +2926,120 @@ class _HomePageState extends State<HomePage> {
                 'لا تضف السماد على تربة جافة جدًا أو مشبعة بالماء، وراجع احتياج المحصول ومرحلة النمو.',
             icon: Icons.water_outlined,
             onTap: widget.onCalculator,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// مجموعة رئيسية بعنوان واضح وشبكة منتظمة بمقاسات موحدة.
+class _HomeGroup extends StatelessWidget {
+  final String title;
+  final String subtitle;
+  final List<(IconData, String, VoidCallback)> tiles;
+  const _HomeGroup(
+      {required this.title, required this.subtitle, required this.tiles});
+
+  @override
+  Widget build(BuildContext context) {
+    final wide = MediaQuery.of(context).size.width >= 720;
+    final textScale = MediaQuery.textScalerOf(context).scale(1);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SectionTitle(title, subtitle: subtitle, dark: true),
+        GridView.builder(
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          itemCount: tiles.length,
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: wide ? 6 : 4,
+            mainAxisSpacing: 12,
+            crossAxisSpacing: 12,
+            mainAxisExtent: 116 + ((textScale - 1) * 40).clamp(0, 32),
+          ),
+          itemBuilder: (context, i) => _HomeTile(tile: tiles[i]),
+        ),
+      ],
+    );
+  }
+}
+
+class _HomeTile extends StatelessWidget {
+  final (IconData, String, VoidCallback) tile;
+  const _HomeTile({required this.tile});
+
+  @override
+  Widget build(BuildContext context) {
+    return _Pressable3D(
+      onTap: tile.$3,
+      child: Stack(
+        children: [
+          Positioned.fill(
+            top: 5,
+            left: 4,
+            right: -4,
+            bottom: -5,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [warmGold, green],
+                ),
+                borderRadius: BorderRadius.circular(20),
+              ),
+            ),
+          ),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
+            decoration: _raised3D(
+              radius: 20,
+              gradient: const LinearGradient(
+                begin: Alignment.topRight,
+                end: Alignment.bottomLeft,
+                colors: [Colors.white, Color(0xFFF1F7EC)],
+              ),
+            ),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Container(
+                  width: 48,
+                  height: 48,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    gradient: const LinearGradient(
+                      begin: Alignment.topRight,
+                      end: Alignment.bottomLeft,
+                      colors: [Color(0xFFFFF3C4), Color(0xFFDCEEDC)],
+                    ),
+                    border: Border.all(color: warmGold.withOpacity(.75)),
+                    boxShadow: const [
+                      BoxShadow(
+                          color: Color(0x55000000),
+                          blurRadius: 8,
+                          offset: Offset(0, 5)),
+                    ],
+                  ),
+                  child: Icon(tile.$1, color: green, size: 25),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  tile.$2,
+                  maxLines: 2,
+                  textAlign: TextAlign.center,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    height: 1.3,
+                    fontWeight: FontWeight.w900,
+                    color: ink,
+                  ),
+                ),
+              ],
+            ),
           ),
         ],
       ),
@@ -3459,9 +3544,7 @@ class _WeatherMetric extends StatelessWidget {
 class _Pressable3D extends StatefulWidget {
   final Widget child;
   final VoidCallback onTap;
-  final double radius;
-  const _Pressable3D(
-      {required this.child, required this.onTap, this.radius = 20});
+  const _Pressable3D({required this.child, required this.onTap});
   @override
   State<_Pressable3D> createState() => _Pressable3DState();
 }
@@ -3505,110 +3588,6 @@ BoxDecoration _raised3D({
       BoxShadow(color: Color(0x99FFFFFF), blurRadius: 2, offset: Offset(0, -1)),
     ],
   );
-}
-
-class _HomeFeatureCard extends StatelessWidget {
-  final String asset;
-  final String title;
-  final String subtitle;
-  final VoidCallback onTap;
-
-  const _HomeFeatureCard({
-    required this.asset,
-    required this.title,
-    required this.subtitle,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return _Pressable3D(
-      onTap: onTap,
-      child: Stack(
-        children: [
-          // طبقة خلفية مزاحة تعطي عمقًا واضحًا تحت البطاقة
-          Positioned.fill(
-            top: 7,
-            left: 5,
-            right: -5,
-            bottom: -7,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: const LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [warmGold, green],
-                ),
-                borderRadius: BorderRadius.circular(22),
-              ),
-            ),
-          ),
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: _raised3D(
-              radius: 22,
-              gradient: const LinearGradient(
-                begin: Alignment.topRight,
-                end: Alignment.bottomLeft,
-                colors: [Colors.white, Color(0xFFF1F7EC)],
-              ),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(5),
-                  decoration: BoxDecoration(
-                    gradient: const LinearGradient(
-                      begin: Alignment.topRight,
-                      end: Alignment.bottomLeft,
-                      colors: [Color(0xFFFFF3C4), Color(0xFFEAF5EA)],
-                    ),
-                    borderRadius: BorderRadius.circular(18),
-                    border: Border.all(color: warmGold.withOpacity(.7)),
-                    boxShadow: const [
-                      BoxShadow(
-                          color: Color(0x55000000),
-                          blurRadius: 10,
-                          offset: Offset(0, 6)),
-                    ],
-                  ),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(14),
-                    child: Image.memory(appIcons[asset]!,
-                        width: 54, height: 54, fit: BoxFit.cover),
-                  ),
-                ),
-                const Spacer(),
-                Text(
-                  title,
-                  maxLines: 2,
-                  softWrap: true,
-                  style: const TextStyle(
-                    fontSize: 17,
-                    height: 1.25,
-                    fontWeight: FontWeight.w900,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  subtitle,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: muted,
-                    fontSize: 12.5,
-                    height: 1.4,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
 }
 
 class MarketPricesPage extends StatefulWidget {
@@ -3843,7 +3822,6 @@ class _CropCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return _Pressable3D(
-      radius: 18,
       onTap: () => Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (_) => DetailPage(
@@ -3930,7 +3908,6 @@ class _DiseaseCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return _Pressable3D(
-      radius: 18,
       onTap: () => Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (_) => DetailPage(
