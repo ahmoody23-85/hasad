@@ -260,8 +260,6 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
-    }
-
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "hasad/notifications")
             .setMethodCallHandler { call, result ->
@@ -357,6 +355,7 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
 
     override fun onDestroy() {
         tts?.stop()
