@@ -6,7 +6,7 @@ const _muted = Color(0xFF526158);
 class _Section extends StatelessWidget {
   final String title;
   final String body;
-  const _Section(this.title, this.body, {super.key});
+  const _Section(this.title, this.body);
   @override
   Widget build(BuildContext context) => Card(
         child: Padding(
@@ -30,7 +30,7 @@ class _GuidePage extends StatelessWidget {
   final VoidCallback? onCalculator;
   final VoidCallback? onLibrary;
   const _GuidePage(this.title, this.intro, this.sections,
-      {super.key, this.onCalculator, this.onLibrary});
+      {this.onCalculator, this.onLibrary});
   @override
   Widget build(BuildContext context) => Scaffold(
         appBar: AppBar(title: Text(title)),
@@ -76,7 +76,7 @@ class _GuidePage extends StatelessWidget {
 class DesertLandsPage extends StatelessWidget {
   final VoidCallback? onCalculator;
   final VoidCallback? onLibrary;
-  const DesertLandsPage({super.key, this.onCalculator, this.onLibrary});
+  const DesertLandsPage({this.onCalculator, this.onLibrary});
   @override
   Widget build(BuildContext context) => _GuidePage(
         'الأراضي الصحراوية والجديدة',
@@ -123,7 +123,7 @@ class DesertLandsPage extends StatelessWidget {
 class PalmGrapePage extends StatelessWidget {
   final VoidCallback? onCalculator;
   final VoidCallback? onLibrary;
-  const PalmGrapePage({super.key, this.onCalculator, this.onLibrary});
+  const PalmGrapePage({this.onCalculator, this.onLibrary});
   @override
   Widget build(BuildContext context) => _GuidePage(
         'مزارع النخيل والعنب',
