@@ -2,48 +2,105 @@ name: Build Hasad Android APK
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  build:
+  build-apk:
+    name: Build app-release.apk
     runs-on: ubuntu-latest
+
     steps:
-      - name: Checkout
+      - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Setup Java
+      - name: Set up Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Flutter
+      - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.24.5'
           channel: stable
           cache: true
 
-      - name: Flutter version
+      - name: Show Flutter version
         run: flutter --version
 
       - name: Install dependencies
         run: flutter pub get
 
-      - name: Analyze
-        run: flutter analyze
+      - name: Analyze code
+        run: |
+          set +e
+          flutter analyze 2>&1 | tee /tmp/analyze.log
+          code=${PIPESTATUS[0]}
+          if [ "$code" -ne 0 ]; then
+            msg=$(tail -c 1500 /tmp/analyze.log | tr '\n' ' ')
+            echo "::error title=Analyze failed::$msg"
+          fi
+          exit $code
 
-      - name: Build release APK
-        run: flutter build apk --release --dart-define=GEMINI_API_KEY=${{ secrets.GEMINI_API_KEY }}
+      # مفتاح Gemini لا يدخل البناء إطلاقًا؛ مكانه سر خادم gemini-proxy.
+      # المتغيرات العامة فقط: رابط البروكسي وبيانات Supabase العامة (publishable).
+      - name: Prepare upload signing (only when Ahmad added the secrets)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > android/app/upload-keystore.jks
+            cat > android/key.properties <<EOF
+          storePassword=$KEYSTORE_PASSWORD
+          keyPassword=$KEY_PASSWORD
+          keyAlias=$KEY_ALIAS
+          storeFile=upload-keystore.jks
+          EOF
+            echo "Upload signing configured from secrets."
+          else
+            echo "No upload keystore secrets yet; debug signing for test builds only."
+          fi
 
-      - name: Upload APK
+      - name: Build release APK and AAB (no Gemini key inside)
+        env:
+          HASAD_AI_PROXY_URL: ${{ vars.HASAD_AI_PROXY_URL }}
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ vars.SUPABASE_ANON_KEY }}
+        run: |
+          # لا نبني نسخة صامتة بلا حسابات: المفتاح العام إلزامي،
+          # وأي مفتاح سري (service_role/Gemini) ممنوع في التطبيق.
+          if [ -z "$SUPABASE_ANON_KEY" ]; then
+            echo "::error title=Missing SUPABASE_ANON_KEY::Set repository variable SUPABASE_ANON_KEY to the Supabase publishable/anon key before building."
+            exit 1
+          fi
+          if [ -z "$SUPABASE_URL" ]; then
+            SUPABASE_URL="https://snujberpivddlplutgsz.supabase.co"
+          fi
+          DEFINES="--dart-define=HASAD_AI_PROXY_URL=$HASAD_AI_PROXY_URL --dart-define=SUPABASE_URL=$SUPABASE_URL --dart-define=SUPABASE_ANON_KEY=$SUPABASE_ANON_KEY"
+          flutter build apk --release $DEFINES
+          flutter build appbundle --release $DEFINES
+
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: hasad-app-release-apk
           path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload AAB artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hasad-app-release-aab
+          path: build/app/outputs/bundle/release/app-release.aab
           if-no-files-found: error
           retention-days: 14
