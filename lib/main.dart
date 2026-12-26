@@ -9,6 +9,7 @@ import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
+import 'package:flutter_tts/flutter_tts.dart';
 
 import 'app_icons.dart';
 import 'plant_images.dart';
@@ -1606,7 +1607,7 @@ class _ShellState extends State<Shell> {
         onCalculator: openCalculator,
       ),
       const ScanPage(),
-      const AdvisorPage(),
+      AdvisorPage(onScan: () => goTo(2)),
       ProfilePage(
         onNavigate: goTo,
         onHistory: () => goToFarm(2),
@@ -1976,6 +1977,22 @@ class _HomePageState extends State<HomePage> {
               backgroundColor: Colors.white,
               side: const BorderSide(color: Color(0xFFDCE7DA)),
               onPressed: () => widget.onNavigate(2),
+            ),
+            ActionChip(
+              avatar: const Icon(Icons.mic, color: green, size: 19),
+              label: const Text('طبيب الحقل الصوتي'),
+              backgroundColor: const Color(0xFFEAF5EA),
+              side: BorderSide.none,
+              onPressed: () => widget.onNavigate(3),
+            ),
+            ActionChip(
+              avatar: const Icon(Icons.map_outlined, color: green, size: 19),
+              label: const Text('خريطة آفات المنطقة'),
+              backgroundColor: const Color(0xFFFFF3E0),
+              side: BorderSide.none,
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(builder: (_) => const PestMapPage()),
+              ),
             ),
           ],
         ),
@@ -4098,6 +4115,7 @@ class _PlantScannerScreenState extends State<PlantScannerScreen> {
       reports = updated;
       saved = true;
     });
+    await maybeRecordAnonymousPestReport(context, report);
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
           content: Text('حُفظ التقرير في سجل الأرض على هذا الجهاز.')),
@@ -4965,7 +4983,8 @@ class _CalculatorState extends State<CalculatorPage> {
 }
 
 class AdvisorPage extends StatefulWidget {
-  const AdvisorPage({super.key});
+  final VoidCallback? onScan;
+  const AdvisorPage({super.key, this.onScan});
 
   @override
   State<AdvisorPage> createState() => _AdvisorState();
@@ -4973,12 +4992,18 @@ class AdvisorPage extends StatefulWidget {
 
 class _AdvisorState extends State<AdvisorPage> {
   final question = TextEditingController();
+  final _speech = stt.SpeechToText();
+  final _tts = FlutterTts();
   bool loading = false;
+  bool listening = false;
+  bool voiceMode = true;
+  bool speaking = false;
+  String? voiceMessage;
   List<Map<String, String>> messages = [
     {
       'role': 'advisor',
       'text':
-          'أهلًا بك في مستشار حصاد. اسألني عن الزراعة أو الري أو التسميد أو إصابة في محصولك.',
+          'أهلًا بيك يا باشمهندس في طبيب الحقل الصوتي. دوس على الميكروفون وقولي إيه اللي شايفه في الزرع، وأنا هرد عليك بالصوت وأسألك لو محتاج تفاصيل أو صورة.',
     },
   ];
 
@@ -4991,7 +5016,113 @@ class _AdvisorState extends State<AdvisorPage> {
   @override
   void dispose() {
     question.dispose();
+    _speech.cancel();
+    _tts.stop();
     super.dispose();
+  }
+
+  Future<void> _speak(String text) async {
+    if (!voiceMode) return;
+    try {
+      await _tts.stop();
+      // Egyptian Arabic first, then any Arabic voice on the device.
+      var ok = await _tts.isLanguageAvailable('ar-EG');
+      await _tts.setLanguage(ok == true ? 'ar-EG' : 'ar');
+      await _tts.setSpeechRate(0.48);
+      await _tts.setPitch(1.0);
+      _tts.setStartHandler(() {
+        if (mounted) setState(() => speaking = true);
+      });
+      _tts.setCompletionHandler(() {
+        if (mounted) setState(() => speaking = false);
+      });
+      _tts.setErrorHandler((_) {
+        if (mounted) {
+          setState(() {
+            speaking = false;
+            voiceMessage =
+                'النطق الصوتي مش شغال على الموبايل ده، فالرد مكتوب قدامك. فعّل صوت عربي من إعدادات تحويل النص إلى كلام لو حابب.';
+          });
+        }
+      });
+      final clean = text.replaceAll(RegExp(r'[*#>`]'), '');
+      await _tts.speak(clean);
+    } catch (_) {
+      if (mounted) {
+        setState(() => voiceMessage =
+            'النطق الصوتي مش متاح دلوقتي، فالرد مكتوب قدامك كنص.');
+      }
+    }
+  }
+
+  Future<void> _toggleListen() async {
+    if (listening) {
+      await _speech.stop();
+      if (mounted) setState(() => listening = false);
+      return;
+    }
+    await _tts.stop();
+    setState(() => voiceMessage = null);
+    var ready = false;
+    try {
+      ready = await _speech.initialize(
+        onError: (e) {
+          if (mounted) {
+            setState(() {
+              listening = false;
+              voiceMessage =
+                  'الميكروفون ما سمعش كلام واضح. قرّب الموبايل واتكلم تاني، أو اكتب سؤالك تحت.';
+            });
+          }
+        },
+        onStatus: (status) {
+          if ((status == 'done' || status == 'notListening') && mounted) {
+            setState(() => listening = false);
+          }
+        },
+      );
+    } catch (_) {
+      ready = false;
+    }
+    if (!ready) {
+      if (mounted) {
+        setState(() => voiceMessage =
+            'حصاد محتاج إذن الميكروفون عشان يسمعك. وافق على الإذن لما يظهر، ولو رفضته قبل كده فعّله من إعدادات التطبيق. وتقدر تكتب سؤالك تحت في أي وقت.');
+      }
+      return;
+    }
+    String? localeId;
+    try {
+      final locales = await _speech.locales();
+      for (final want in ['ar_EG', 'ar-EG', 'ar']) {
+        for (final l in locales) {
+          if (l.localeId.replaceAll('-', '_').toLowerCase() ==
+              want.toLowerCase()) {
+            localeId = l.localeId;
+            break;
+          }
+        }
+        if (localeId != null) break;
+      }
+    } catch (_) {}
+    setState(() => listening = true);
+    await _speech.listen(
+      localeId: localeId,
+      listenOptions: stt.SpeechListenOptions(
+        listenMode: stt.ListenMode.dictation,
+        partialResults: true,
+        cancelOnError: true,
+      ),
+      onResult: (result) {
+        final words = result.recognizedWords.trim();
+        if (words.isEmpty) return;
+        question.text = words;
+        if (result.finalResult) {
+          setState(() => listening = false);
+          ask(words);
+        }
+      },
+    );
   }
 
   Future<void> _load() async {
@@ -5056,16 +5187,20 @@ class _AdvisorState extends State<AdvisorPage> {
           'parts': [
             {
               'text':
-                  'أنت مستشار زراعي مصري. أجب بالعربية البسيطة، بلا جرعات مبيدات محددة، ونبّه لمراجعة مهندس زراعي عند الخطر.',
+                  'أنت طبيب حقل مصري بتكلم مزارع بالعامية المصرية البسيطة زي ما الناس بتتكلم في الغيط. رد قصير وواضح ينفع يتسمع صوت: ابدأ بالخلاصة، وبعدين خطوات عملية مرقمة قصيرة. لو المعلومة ناقصة للتشخيص اسأل سؤال متابعة واحد محدد (إمتى بدأت؟ على ورق قديم ولا جديد؟ رويت إمتى؟) بدل ما تجزم. ولو الصورة هتحسم التشخيص اطلب منه صراحة يصوّر الجزء المصاب من قريب وظهر الورقة. من غير جرعات مبيدات محددة، ونبّه لمراجعة مهندس زراعي عند الخطر أو الشك. ما تستخدمش فصحى تقيلة ولا مصطلحات إنجليزية.',
             },
           ],
         },
         'contents': [
-          {
-            'parts': [
-              {'text': text},
-            ],
-          },
+          for (final m in messages.length > 8
+              ? messages.sublist(messages.length - 8)
+              : messages)
+            {
+              'role': m['role'] == 'farmer' ? 'user' : 'model',
+              'parts': [
+                {'text': m['text'] ?? ''},
+              ],
+            },
         ],
       });
       if (!mounted) return;
@@ -5075,7 +5210,8 @@ class _AdvisorState extends State<AdvisorPage> {
           {'role': 'advisor', 'text': answer}
         ];
       });
-      await addHistoryEvent('advisor', 'سؤال لمستشار حصاد', text);
+      await _speak(answer);
+      await addHistoryEvent('advisor', 'سؤال لطبيب الحقل الصوتي', text);
     } on GeminiException catch (e) {
       if (mounted) {
         setState(() {
@@ -5133,12 +5269,12 @@ class _AdvisorState extends State<AdvisorPage> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'مستشار حصاد',
+                          'طبيب الحقل الصوتي',
                           style: TextStyle(
                               fontSize: 21, fontWeight: FontWeight.w900),
                         ),
                         Text(
-                          'إرشاد زراعي بالذكاء الاصطناعي بالعربية',
+                          'اتكلم بالعامية واسمع الرد صوت، أو اكتب لو حابب',
                           style: TextStyle(color: muted),
                         ),
                       ],
@@ -5149,6 +5285,59 @@ class _AdvisorState extends State<AdvisorPage> {
             ),
           ),
         ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+          child: Row(
+            children: [
+              Expanded(
+                child: FilledButton.icon(
+                  onPressed: loading ? null : _toggleListen,
+                  style: FilledButton.styleFrom(
+                    backgroundColor: listening ? Colors.red : green,
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                  ),
+                  icon: Icon(listening ? Icons.stop : Icons.mic),
+                  label: Text(listening
+                      ? 'بسمعك... دوس للإيقاف'
+                      : 'دوس واتكلم'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              IconButton.filledTonal(
+                tooltip: voiceMode ? 'إيقاف الرد الصوتي' : 'تشغيل الرد الصوتي',
+                onPressed: () async {
+                  setState(() => voiceMode = !voiceMode);
+                  if (!voiceMode) await _tts.stop();
+                },
+                icon: Icon(voiceMode ? Icons.volume_up : Icons.volume_off),
+              ),
+              if (speaking)
+                IconButton.filledTonal(
+                  tooltip: 'إيقاف الكلام',
+                  onPressed: () async {
+                    await _tts.stop();
+                    if (mounted) setState(() => speaking = false);
+                  },
+                  icon: const Icon(Icons.stop_circle_outlined),
+                ),
+            ],
+          ),
+        ),
+        if (voiceMessage != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: Text(voiceMessage!,
+                style: const TextStyle(color: Color(0xFF9A7418), height: 1.6)),
+          ),
+        if (widget.onScan != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: OutlinedButton.icon(
+              onPressed: widget.onScan,
+              icon: const Icon(Icons.camera_alt_outlined),
+              label: const Text('صوّر النبات المصاب للفحص'),
+            ),
+          ),
         SizedBox(
           height: 52,
           child: ListView(
@@ -5203,12 +5392,25 @@ class _AdvisorState extends State<AdvisorPage> {
                         ? null
                         : Border.all(color: const Color(0xFFE7EEE5)),
                   ),
-                  child: Text(
-                    message['text'] ?? '',
-                    style: TextStyle(
-                      color: farmer ? Colors.white : ink,
-                      height: 1.65,
-                    ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        message['text'] ?? '',
+                        style: TextStyle(
+                          color: farmer ? Colors.white : ink,
+                          height: 1.65,
+                        ),
+                      ),
+                      if (!farmer)
+                        IconButton(
+                          tooltip: 'اسمع الرد',
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () => _speak(message['text'] ?? ''),
+                          icon: const Icon(Icons.volume_up_outlined,
+                              size: 20, color: green),
+                        ),
+                    ],
                   ),
                 ),
               );
@@ -5741,6 +5943,368 @@ class _AuthPageState extends State<AuthPage> {
             ),
         ],
       ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// خريطة آفات المنطقة والتنبيه المبكر
+// Privacy first: a report carries only crop, disease, severity, centre and
+// date. No name, no phone, no village, no GPS, no photo. Reports are stored
+// on this device only until a shared server is activated; the anonymous
+// payload below is the exact shape that will be sent then.
+// ---------------------------------------------------------------------------
+
+const minyaCenters = <String>[
+  'العدوة',
+  'مغاغة',
+  'بني مزار',
+  'مطاي',
+  'سمالوط',
+  'المنيا',
+  'أبو قرقاص',
+  'ملوي',
+  'دير مواس',
+];
+
+class AnonymousPestReport {
+  final String crop;
+  final String disease;
+  final String severity;
+  final String center;
+  final DateTime date;
+
+  const AnonymousPestReport({
+    required this.crop,
+    required this.disease,
+    required this.severity,
+    required this.center,
+    required this.date,
+  });
+
+  Map<String, dynamic> toAnonymousJson() => {
+        'crop': crop,
+        'disease': disease,
+        'severity': severity,
+        'governorate': 'المنيا',
+        'center': center,
+        'date': date.toIso8601String().substring(0, 10),
+      };
+
+  static AnonymousPestReport? fromJson(Map<String, dynamic> json) {
+    final crop = json['crop']?.toString() ?? '';
+    final disease = json['disease']?.toString() ?? '';
+    final center = json['center']?.toString() ?? '';
+    if (crop.isEmpty || disease.isEmpty || center.isEmpty) return null;
+    return AnonymousPestReport(
+      crop: crop,
+      disease: disease,
+      severity: json['severity']?.toString() ?? 'متوسطة',
+      center: center,
+      date: DateTime.tryParse(json['date']?.toString() ?? '') ??
+          DateTime.now(),
+    );
+  }
+}
+
+Future<List<AnonymousPestReport>> loadPestReports() async {
+  final prefs = await SharedPreferences.getInstance();
+  final raw = prefs.getStringList('pest_reports_anonymous') ?? [];
+  final reports = <AnonymousPestReport>[];
+  for (final item in raw) {
+    try {
+      final decoded = jsonDecode(item);
+      if (decoded is Map<String, dynamic>) {
+        final report = AnonymousPestReport.fromJson(decoded);
+        if (report != null) reports.add(report);
+      }
+    } catch (_) {}
+  }
+  reports.sort((a, b) => b.date.compareTo(a.date));
+  return reports;
+}
+
+Future<void> savePestReport(AnonymousPestReport report) async {
+  final prefs = await SharedPreferences.getInstance();
+  final existing = await loadPestReports();
+  final updated = [report, ...existing].take(300).toList();
+  await prefs.setStringList(
+    'pest_reports_anonymous',
+    updated.map((r) => jsonEncode(r.toAnonymousJson())).toList(),
+  );
+}
+
+/// After a diseased scan is saved, offer (never force) an anonymous
+/// centre-level report for the regional pest map.
+Future<void> maybeRecordAnonymousPestReport(
+  BuildContext context,
+  Map<String, dynamic> report,
+) async {
+  final healthy = report['is_healthy'] == true;
+  final disease = report['disease_name']?.toString() ?? '';
+  if (healthy || disease.isEmpty || disease.contains('لا توجد')) return;
+  if (!context.mounted) return;
+  final prefs = await SharedPreferences.getInstance();
+  var center = prefs.getString('pest_center') ?? 'ملوي';
+  final agreed = await showDialog<bool>(
+    context: context,
+    builder: (context) => StatefulBuilder(
+      builder: (context, setLocal) => AlertDialog(
+        title: const Text('تنبيه مزارعين المنطقة؟'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'ممكن نضيف بلاغًا مجهولًا لخريطة آفات المنطقة: المحصول والمرض والمركز والتاريخ بس، من غير اسمك ولا قريتك ولا موقع أرضك ولا صورتك. البلاغ بيتحفظ على موبايلك دلوقتي، وهيتشارك مجهولًا لما الخادم المشترك يشتغل.',
+              style: TextStyle(height: 1.65),
+            ),
+            const SizedBox(height: 12),
+            DropdownButtonFormField<String>(
+              value: center,
+              decoration: const InputDecoration(labelText: 'المركز'),
+              items: [
+                for (final c in minyaCenters)
+                  DropdownMenuItem(value: c, child: Text(c)),
+              ],
+              onChanged: (value) =>
+                  setLocal(() => center = value ?? center),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('لا، شكرًا'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('أيوه، بلّغ مجهولًا'),
+          ),
+        ],
+      ),
+    ),
+  );
+  if (agreed != true) return;
+  await prefs.setString('pest_center', center);
+  await savePestReport(
+    AnonymousPestReport(
+      crop: report['crop_name']?.toString() ?? 'محصول غير مؤكد',
+      disease: disease,
+      severity: report['severity']?.toString() ?? 'متوسطة',
+      center: center,
+      date: DateTime.now(),
+    ),
+  );
+}
+
+class PestMapPage extends StatefulWidget {
+  const PestMapPage({super.key});
+
+  @override
+  State<PestMapPage> createState() => _PestMapPageState();
+}
+
+class _PestMapPageState extends State<PestMapPage> {
+  List<AnonymousPestReport> reports = [];
+  String myCenter = 'ملوي';
+  bool loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final prefs = await SharedPreferences.getInstance();
+    final loaded = await loadPestReports();
+    if (!mounted) return;
+    setState(() {
+      reports = loaded;
+      myCenter = prefs.getString('pest_center') ?? 'ملوي';
+      loading = false;
+    });
+  }
+
+  List<AnonymousPestReport> get recent => reports
+      .where((r) => DateTime.now().difference(r.date).inDays <= 30)
+      .toList();
+
+  /// Early-warning rule, declared in the UI: 3+ reports of the same disease
+  /// in the same centre within 14 days, or any high-severity report nearby.
+  List<String> get warnings {
+    final result = <String>[];
+    final last14 = reports
+        .where((r) => DateTime.now().difference(r.date).inDays <= 14)
+        .toList();
+    final counts = <String, int>{};
+    for (final r in last14) {
+      final key = '${r.center}|${r.disease}|${r.crop}';
+      counts[key] = (counts[key] ?? 0) + 1;
+    }
+    counts.forEach((key, count) {
+      if (count >= 3) {
+        final parts = key.split('|');
+        result.add(
+            'تنبيه مبكر: ${parts[1]} على ${parts[2]} اتسجل $count مرات في مركز ${parts[0]} خلال آخر 14 يوم. افحص زرعك وظهر الورقة بدري.');
+      }
+    });
+    for (final r in last14) {
+      if (r.severity == 'عالية' && r.center == myCenter) {
+        result.add(
+            'إصابة شديدة بـ${r.disease} على ${r.crop} اتسجلت في مركزك ($myCenter) من ${DateTime.now().difference(r.date).inDays} يوم. راقب الحواف والبقع واعزل المصاب.');
+      }
+    }
+    return result.toSet().toList();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final byCenter = <String, int>{};
+    for (final r in recent) {
+      byCenter[r.center] = (byCenter[r.center] ?? 0) + 1;
+    }
+    final maxCount =
+        byCenter.values.isEmpty ? 1 : byCenter.values.reduce((a, b) => a > b ? a : b);
+    return Scaffold(
+      appBar: AppBar(title: const Text('خريطة آفات المنطقة')),
+      body: loading
+          ? const Center(child: CircularProgressIndicator())
+          : ListView(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+              children: [
+                Card(
+                  color: const Color(0xFFFFF3E0),
+                  child: const Padding(
+                    padding: EdgeInsets.all(16),
+                    child: Text(
+                      'الخريطة دي بتجمع بلاغات مجهولة على مستوى المركز بس: محصول ومرض وخطورة وتاريخ، من غير أسماء ولا مواقع أراضٍ. البلاغات اللي شايفها دلوقتي محفوظة على موبايلك من فحوصاتك، وانتشار المنطقة الحقيقي هيظهر لما الخادم المشترك يشتغل ويجمع بلاغات كل المزارعين مجهولة.',
+                      style: TextStyle(height: 1.65),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    const Expanded(
+                      child: Text('مركزي',
+                          style: TextStyle(
+                              fontSize: 17, fontWeight: FontWeight.w900)),
+                    ),
+                    DropdownButton<String>(
+                      value: myCenter,
+                      items: [
+                        for (final c in minyaCenters)
+                          DropdownMenuItem(value: c, child: Text(c)),
+                      ],
+                      onChanged: (value) async {
+                        if (value == null) return;
+                        final prefs = await SharedPreferences.getInstance();
+                        await prefs.setString('pest_center', value);
+                        if (mounted) setState(() => myCenter = value);
+                      },
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                const SectionTitle('مراكز المنيا من الشمال للجنوب',
+                    subtitle: 'حجم النقطة بعدد بلاغات آخر 30 يوم على جهازك'),
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    child: Column(
+                      children: [
+                        for (final center in minyaCenters)
+                          ListTile(
+                            dense: true,
+                            leading: SizedBox(
+                              width: 44,
+                              height: 44,
+                              child: Center(
+                                child: Container(
+                                  width: (byCenter[center] ?? 0) == 0
+                                      ? 10
+                                      : 14 +
+                                          26 *
+                                              ((byCenter[center] ?? 0) /
+                                                  maxCount),
+                                  height: (byCenter[center] ?? 0) == 0
+                                      ? 10
+                                      : 14 +
+                                          26 *
+                                              ((byCenter[center] ?? 0) /
+                                                  maxCount),
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: (byCenter[center] ?? 0) == 0
+                                        ? const Color(0xFFDCE7DA)
+                                        : Colors.red.withValues(alpha: 0.75),
+                                  ),
+                                ),
+                              ),
+                            ),
+                            title: Text(center,
+                                style: TextStyle(
+                                    fontWeight: center == myCenter
+                                        ? FontWeight.w900
+                                        : FontWeight.w700)),
+                            trailing: Text(
+                                '${byCenter[center] ?? 0} بلاغ'),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 18),
+                const SectionTitle('التنبيه المبكر'),
+                if (warnings.isEmpty)
+                  const _EmptyCard(
+                      text:
+                          'لا تنبيه مبكر دلوقتي. التنبيه بيظهر لو نفس المرض اتسجل 3 مرات أو أكتر في نفس المركز خلال 14 يوم، أو إصابة شديدة في مركزك.')
+                else
+                  for (final warning in warnings)
+                    Card(
+                      color: const Color(0xFFFDECEA),
+                      child: Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Icon(Icons.warning_amber,
+                                color: Colors.red),
+                            const SizedBox(width: 10),
+                            Expanded(
+                                child: Text(warning,
+                                    style: const TextStyle(height: 1.65))),
+                          ],
+                        ),
+                      ),
+                    ),
+                const SizedBox(height: 18),
+                const SectionTitle('أحدث البلاغات المجهولة على جهازك'),
+                if (reports.isEmpty)
+                  const _EmptyCard(
+                      text:
+                          'لسه ما فيش بلاغات. افحص نبات مصاب واحفظ التقرير، وهيتعرض عليك تضيف بلاغًا مجهولًا للخريطة.')
+                else
+                  for (final r in reports.take(30))
+                    Card(
+                      child: ListTile(
+                        leading: Icon(
+                          r.severity == 'عالية'
+                              ? Icons.error_outline
+                              : Icons.bug_report_outlined,
+                          color:
+                              r.severity == 'عالية' ? Colors.red : green,
+                        ),
+                        title: Text('${r.disease} — ${r.crop}'),
+                        subtitle: Text(
+                            'مركز ${r.center} • الخطورة ${r.severity} • ${r.date.toIso8601String().substring(0, 10)}'),
+                      ),
+                    ),
+              ],
+            ),
     );
   }
 }
