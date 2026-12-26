@@ -381,42 +381,42 @@ class DiseaseInfo {
 
 const diseaseInfos = [
   DiseaseInfo(
-      'البياض الدقيقي',
+      'البياض الدقيقي (Powdery Mildew)',
       'الطماطم والعنب والقرعيات',
       'مسحوق أبيض على سطح الورقة مع اصفرار وضعف النمو.',
       'التهوية، تجنب البلل الزائد، وإزالة الأوراق شديدة الإصابة.',
       Icons.cloud_outlined,
       [Color(0xFF546E7A), Color(0xFFB0BEC5)]),
   DiseaseInfo(
-      'البياض الزغبي',
+      'البياض الزغبي (Downy Mildew)',
       'البصل والعنب والقرعيات',
       'بقع صفراء أعلى الورقة ونمو زغبي أسفلها.',
       'تقليل الرطوبة، الري في الصباح، وتباعد النباتات.',
       Icons.water_drop_outlined,
       [Color(0xFF1565C0), Color(0xFF64B5F6)]),
   DiseaseInfo(
-      'الندوة المتأخرة',
+      'الندوة المتأخرة (Late Blight)',
       'البطاطس والطماطم',
       'بقع مائية داكنة سريعة الانتشار في الجو الرطب.',
       'تقاوي سليمة، صرف جيد، وفحص الحقل بعد المطر أو الندى.',
       Icons.thunderstorm_outlined,
       [Color(0xFF37474F), Color(0xFF78909C)]),
   DiseaseInfo(
-      'العفن الأسود',
+      'العفن الأسود (الأنثراكنوز)',
       'المانجو والفاصوليا والقرعيات',
       'بقع غائرة داكنة على الأوراق والثمار.',
       'نظافة الحقل، تقليم الأجزاء المصابة، وتجنب الري العلوي.',
       Icons.bug_report_outlined,
       [Color(0xFF6D4C41), Color(0xFFA1887F)]),
   DiseaseInfo(
-      'العفن الرمادي',
+      'العفن الرمادي (Botrytis cinerea)',
       'العنب والفراولة والطماطم',
       'عفن رمادي قطني على الثمار والأزهار.',
       'التهوية، خفض الرطوبة، وإزالة الثمار المصابة.',
       Icons.grain,
       [Color(0xFF616161), Color(0xFFBDBDBD)]),
   DiseaseInfo(
-      'العناكب الحمراء',
+      'العناكب الحمراء (Tetranychus urticae)',
       'القطن والخضروات والفاكهة',
       'نقط صفراء وخيوط دقيقة أسفل الورقة.',
       'فحص ظهر الورقة، تقليل الإجهاد، والحفاظ على الأعداء الحيوية.',
@@ -4032,7 +4032,10 @@ class _DiseaseCard extends StatelessWidget {
       'العفن الرمادي': ('الفراولة', 'العفن الرمادي'),
       'العناكب الحمراء': ('الفاصوليا', 'العناكب الحمراء'),
     };
-    final key = wanted[disease.name];
+    (String, String)? key;
+    for (final entry in wanted.entries) {
+      if (disease.name.startsWith(entry.key)) key = entry.value;
+    }
     if (key == null) return null;
     for (final image in plantImages) {
       if (image.plant == key.$1 && image.condition.startsWith(key.$2)) {
@@ -4052,7 +4055,7 @@ class _DiseaseCard extends StatelessWidget {
             title: disease.name,
             subtitle: disease.crops,
             body:
-                '${disease.name == 'العفن الأسود' ? 'العفن الأسود (الأنثراكنوز — Anthracnose)\n\n' : ''}العلامات:\n${disease.signs}\n\nالوقاية:\n${disease.prevention}\n\nالتشخيص من الصورة استرشادي، أكّده مع مهندس زراعي قبل الرش.',
+                'العلامات:\n${disease.signs}\n\nالوقاية:\n${disease.prevention}\n\nالتشخيص من الصورة استرشادي، أكّده مع مهندس زراعي قبل الرش.',
             icon: disease.icon,
             colors: disease.colors,
           ),
@@ -4093,11 +4096,11 @@ class _DiseaseCard extends StatelessWidget {
           const SizedBox(height: 7),
           Text(
             disease.name,
-            maxLines: 2,
+            maxLines: 3,
             overflow: TextOverflow.ellipsis,
             style: const TextStyle(
                 color: Colors.white,
-                fontSize: 13.5,
+                fontSize: 12.5,
                 fontWeight: FontWeight.w800,
                 height: 1.35),
           ),
