@@ -15,6 +15,9 @@ import 'app_icons.dart';
 import 'plant_images.dart';
 import 'plant_guide_data.dart';
 import 'market_listing.dart';
+import 'roadmap_pages.dart';
+import 'core_enhancements.dart';
+import 'special_farms.dart';
 
 const green = Color(0xFF1B5E20);
 const deepGreen = Color(0xFF0D3B16);
@@ -1589,6 +1592,14 @@ Future<void> addHistoryEvent(
   });
   await prefs.setStringList(
       'history_events', [item, ...events].take(100).toList());
+  try {
+    await SupabaseService().queueSync('history_event', {
+      'type': type,
+      'title': title,
+      'description': description,
+      'date': DateTime.now().toIso8601String(),
+    });
+  } catch (_) {}
 }
 
 String formatDate(String? value) {
@@ -1629,6 +1640,59 @@ String normalizeArabicSearch(String value) {
       .replaceAll('ؤ', 'و')
       .replaceAll('ئ', 'ي')
       .replaceAll(RegExp(r'[\u064B-\u065F\u0670]'), '');
+}
+
+class HasadNotifications {
+  static const _channel = MethodChannel('hasad/notifications');
+
+  static Future<bool> requestPermission() async {
+    try {
+      return await _channel.invokeMethod<bool>('requestPermission') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static int stableId(String value) => value.hashCode.abs() % 1000000000 + 1000;
+
+  static Future<void> scheduleFarmReminders() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!(prefs.getBool('notifications') ?? true)) return;
+    final raw = prefs.getStringList('farm_log_crops') ?? [];
+    final now = DateTime.now();
+    var scheduled = 0;
+    for (final item in raw) {
+      Map<String, dynamic>? crop;
+      try {
+        final decoded = jsonDecode(item);
+        if (decoded is Map<String, dynamic>) crop = decoded;
+      } catch (_) {}
+      final ops = crop?['ops'];
+      if (ops is! List) continue;
+      for (final op in ops.whereType<Map>()) {
+        if (op['done'] == true || scheduled >= 60) continue;
+        final date = DateTime.tryParse(op['date']?.toString() ?? '');
+        if (date == null) continue;
+        final remindAt = DateTime(date.year, date.month, date.day, 7);
+        if (!remindAt.isAfter(now) ||
+            remindAt.isAfter(now.add(const Duration(days: 90)))) {
+          continue;
+        }
+        try {
+          final ok = await _channel.invokeMethod<bool>('schedule', {
+            'id': stableId('${crop?['id']}-${op['id']}'),
+            'title': 'حصاد: ${op['type'] ?? 'مهمة زراعية'}',
+            'body':
+                '${op['title'] ?? 'عندك مهمة زراعية'} — ${crop?['plant'] ?? ''}. راجع أرضك قبل التنفيذ.',
+            'epochMillis': remindAt.millisecondsSinceEpoch,
+          });
+          if (ok == true) scheduled++;
+        } catch (_) {
+          return;
+        }
+      }
+    }
+  }
 }
 
 class SupabaseService {
@@ -1685,6 +1749,7 @@ class SupabaseService {
         village: village,
       );
     }
+    await _saveSession(data);
     return data;
   }
 
@@ -1703,7 +1768,145 @@ class SupabaseService {
           body: jsonEncode({'phone': phone, 'password': password}),
         )
         .timeout(const Duration(seconds: 20));
-    return _decode(response);
+    final data = _decode(response);
+    await _saveSession(data);
+    return data;
+  }
+
+  Future<void> _saveSession(Map<String, dynamic> data) async {
+    final session = data['session'] is Map<String, dynamic>
+        ? data['session'] as Map<String, dynamic>
+        : data;
+    final token = session['access_token']?.toString();
+    final user = data['user'] is Map<String, dynamic>
+        ? data['user'] as Map<String, dynamic>
+        : session['user'] is Map<String, dynamic>
+            ? session['user'] as Map<String, dynamic>
+            : null;
+    if (token == null || token.isEmpty) return;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('supabase_access_token', token);
+    final expiresAt = session['expires_at'];
+    final expiresIn = session['expires_in'];
+    final expiry = expiresAt is num
+        ? expiresAt.toInt()
+        : DateTime.now().millisecondsSinceEpoch ~/ 1000 +
+            (expiresIn is num ? expiresIn.toInt() : 3600);
+    await prefs.setInt('supabase_expires_at', expiry);
+    if (user?['id'] != null) {
+      await prefs.setString('profile_id', user!['id'].toString());
+    }
+    // لا نحفظ refresh token في SharedPreferences غير المشفرة؛ عند انتهاء
+    // الجلسة يسجل المزارع الدخول مجددًا حتى يضاف تخزين آمن قبل النشر.
+  }
+
+  Future<String?> accessToken() async {
+    final prefs = await SharedPreferences.getInstance();
+    final token = prefs.getString('supabase_access_token');
+    final expiry = prefs.getInt('supabase_expires_at') ?? 0;
+    if (token == null ||
+        expiry <= DateTime.now().millisecondsSinceEpoch ~/ 1000 + 30) {
+      return null;
+    }
+    return token;
+  }
+
+  Future<bool> get hasSession async => await accessToken() != null;
+
+  Future<void> signOut() async {
+    final token = await accessToken();
+    if (isConfigured && token != null) {
+      try {
+        await http.post(
+          Uri.parse('$supabaseUrl/auth/v1/logout'),
+          headers: {..._headers, 'Authorization': 'Bearer $token'},
+        ).timeout(const Duration(seconds: 15));
+      } catch (_) {
+        // الحذف المحلي للجلسة أهم من نجاح طلب الشبكة.
+      }
+    }
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('supabase_access_token');
+    await prefs.remove('supabase_expires_at');
+    await prefs.remove('profile_id');
+  }
+
+  Future<void> queueSync(String kind, Map<String, dynamic> payload) async {
+    final prefs = await SharedPreferences.getInstance();
+    final queue = prefs.getStringList('sync_outbox_local') ?? [];
+    queue.add(jsonEncode({
+      'kind': kind,
+      'client_event_id':
+          '${DateTime.now().microsecondsSinceEpoch}-${kind.hashCode.abs()}',
+      'payload': payload,
+      'created_at': DateTime.now().toIso8601String(),
+    }));
+    await prefs.setStringList('sync_outbox_local', queue.take(500).toList());
+    await flushSync();
+  }
+
+  Future<int> flushSync() async {
+    if (!isConfigured) return 0;
+    final token = await accessToken();
+    final prefs = await SharedPreferences.getInstance();
+    final ownerId = prefs.getString('profile_id');
+    if (token == null || ownerId == null || ownerId.isEmpty) return 0;
+    final queue = prefs.getStringList('sync_outbox_local') ?? [];
+    if (queue.isEmpty) return 0;
+    final rows = <Map<String, dynamic>>[];
+    for (final item in queue) {
+      try {
+        final decoded = jsonDecode(item);
+        if (decoded is Map<String, dynamic>) {
+          rows.add({
+            'owner_id': ownerId,
+            'kind': decoded['kind']?.toString() ?? 'event',
+            'client_event_id': decoded['client_event_id']?.toString(),
+            'payload': decoded['payload'] ?? {},
+            'client_created_at': decoded['created_at'],
+          });
+        }
+      } catch (_) {}
+    }
+    if (rows.isEmpty) return 0;
+    final response = await http
+        .post(
+          Uri.parse('$supabaseUrl/rest/v1/sync_outbox'),
+          headers: {
+            ..._headers,
+            'Authorization': 'Bearer $token',
+            'Prefer': 'return=minimal',
+          },
+          body: jsonEncode(rows),
+        )
+        .timeout(const Duration(seconds: 20));
+    if (response.statusCode >= 400) return 0;
+    await prefs.remove('sync_outbox_local');
+    return rows.length;
+  }
+
+  Future<void> requestAccountDeletion() async {
+    final token = await accessToken();
+    final prefs = await SharedPreferences.getInstance();
+    final ownerId = prefs.getString('profile_id');
+    if (!isConfigured || token == null || ownerId == null) {
+      throw const FormatException(
+          'سجل الدخول أولًا حتى نرسل طلب حذف الحساب والبيانات.');
+    }
+    final response = await http
+        .post(
+          Uri.parse('$supabaseUrl/rest/v1/account_deletion_requests'),
+          headers: {
+            ..._headers,
+            'Authorization': 'Bearer $token',
+            'Prefer': 'return=minimal',
+          },
+          body: jsonEncode({'owner_id': ownerId, 'status': 'pending'}),
+        )
+        .timeout(const Duration(seconds: 20));
+    if (response.statusCode >= 400) {
+      throw const FormatException('تعذر إرسال طلب حذف الحساب الآن.');
+    }
   }
 
   Future<void> _saveProfile({
@@ -1774,6 +1977,13 @@ class Shell extends StatefulWidget {
 
 class _ShellState extends State<Shell> {
   int index = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    HasadNotifications.scheduleFarmReminders();
+  }
+
   int farmTab = 0;
 
   void goTo(int value) => setState(() => index = value);
@@ -1852,10 +2062,9 @@ class _ShellState extends State<Shell> {
         actions: [
           IconButton(
             tooltip: 'التنبيهات',
-            onPressed: () => _showMessage(
-              context,
-              'تنبيهات حصاد',
-              'افحص رطوبة التربة قبل الري، وتابع حالة المحصول بعد موجات الحر أو الرياح.',
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                  builder: (_) => const NotificationsCenterPage()),
             ),
             icon: const Icon(Icons.notifications_none),
           ),
@@ -1991,6 +2200,7 @@ class _HomePageState extends State<HomePage> {
   double? windSpeed;
   int? weatherCode;
   String? weatherTime;
+  List<Map<String, dynamic>> forecast = [];
 
   @override
   void initState() {
@@ -2012,6 +2222,9 @@ class _HomePageState extends State<HomePage> {
         'longitude': '30.7503',
         'current':
             'temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m',
+        'daily':
+            'weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,wind_speed_10m_max',
+        'forecast_days': '7',
         'timezone': 'Africa/Cairo',
       });
       final response = await http.get(uri).timeout(const Duration(seconds: 15));
@@ -2024,8 +2237,33 @@ class _HomePageState extends State<HomePage> {
       if (current is! Map<String, dynamic>) {
         throw const FormatException('weather response missing current');
       }
+      final daily = decoded['daily'];
+      final days = <Map<String, dynamic>>[];
+      if (daily is Map<String, dynamic>) {
+        final dates = daily['time'];
+        if (dates is List) {
+          for (var i = 0; i < dates.length; i++) {
+            num? value(String key) {
+              final list = daily[key];
+              return list is List && i < list.length && list[i] is num
+                  ? list[i] as num
+                  : null;
+            }
+
+            days.add({
+              'date': dates[i].toString(),
+              'code': value('weather_code')?.round(),
+              'max': value('temperature_2m_max')?.toDouble(),
+              'min': value('temperature_2m_min')?.toDouble(),
+              'rain': value('precipitation_probability_max')?.round(),
+              'wind': value('wind_speed_10m_max')?.toDouble(),
+            });
+          }
+        }
+      }
       if (!mounted) return;
       setState(() {
+        forecast = days;
         temperature = (current['temperature_2m'] as num?)?.toDouble();
         humidity = (current['relative_humidity_2m'] as num?)?.round();
         windSpeed = (current['wind_speed_10m'] as num?)?.toDouble();
@@ -2079,6 +2317,7 @@ class _HomePageState extends State<HomePage> {
           windSpeed: windSpeed,
           description: weatherDescription,
           updatedAt: weatherTime,
+          forecast: forecast,
           onRefresh: _loadWeather,
         ),
         const SizedBox(height: 16),
@@ -2187,6 +2426,131 @@ class _HomePageState extends State<HomePage> {
                 MaterialPageRoute<void>(builder: (_) => const PestMapPage()),
               ),
             ),
+            ActionChip(
+              avatar: const Icon(Icons.agriculture, color: green, size: 19),
+              label: const Text('المعدات والعمالة'),
+              backgroundColor: Colors.white,
+              side: const BorderSide(color: Color(0xFFDCE7DA)),
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(builder: (_) => const EquipmentPage()),
+              ),
+            ),
+            ActionChip(
+              avatar: const Icon(Icons.yard_outlined, color: green, size: 19),
+              label: const Text('لاندسكيب وحدائق'),
+              backgroundColor: Colors.white,
+              side: const BorderSide(color: Color(0xFFDCE7DA)),
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                    builder: (_) => const LandscapingPage()),
+              ),
+            ),
+            ActionChip(
+              avatar: const Icon(Icons.satellite_alt, color: green, size: 19),
+              label: const Text('الاستشعار عن بعد'),
+              backgroundColor: Colors.white,
+              side: const BorderSide(color: Color(0xFFDCE7DA)),
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                    builder: (_) => const RemoteSensingPage()),
+              ),
+            ),
+            ActionChip(
+              avatar:
+                  const Icon(Icons.storefront_outlined, color: green, size: 19),
+              label: const Text('بورصة حصاد'),
+              backgroundColor: const Color(0xFFFFF8E1),
+              side: BorderSide.none,
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(builder: (_) => const ExchangePage()),
+              ),
+            ),
+            ActionChip(
+              avatar: const Icon(Icons.hub_outlined, color: green, size: 19),
+              label: const Text('التوأم الرقمي'),
+              backgroundColor: Colors.white,
+              side: const BorderSide(color: Color(0xFFDCE7DA)),
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                    builder: (_) => const DigitalTwinPage()),
+              ),
+            ),
+            ActionChip(
+              avatar:
+                  const Icon(Icons.calculate_outlined, color: green, size: 19),
+              label: const Text('ربحية المحصول'),
+              backgroundColor: Colors.white,
+              side: const BorderSide(color: Color(0xFFDCE7DA)),
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                    builder: (_) => const ProfitabilityPage()),
+              ),
+            ),
+            ActionChip(
+              avatar: const Icon(Icons.photo_library_outlined,
+                  color: green, size: 19),
+              label: const Text('مقارنة النمو'),
+              backgroundColor: Colors.white,
+              side: const BorderSide(color: Color(0xFFDCE7DA)),
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                    builder: (_) => const GrowthComparisonPage()),
+              ),
+            ),
+            ActionChip(
+              avatar:
+                  const Icon(Icons.verified_outlined, color: green, size: 19),
+              label: const Text('التقاوي المعتمدة'),
+              backgroundColor: Colors.white,
+              side: const BorderSide(color: Color(0xFFDCE7DA)),
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                    builder: (_) => const CertifiedSeedsPage()),
+              ),
+            ),
+            ActionChip(
+              avatar:
+                  const Icon(Icons.landscape_outlined, color: green, size: 19),
+              label: const Text('الأراضي الصحراوية والجديدة'),
+              backgroundColor: const Color(0xFFFFF8E1),
+              side: BorderSide.none,
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                    builder: (_) => DesertLandsPage(
+                          onCalculator: widget.onCalculator,
+                          onLibrary: () => Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                                builder: (_) => const LibraryPage()),
+                          ),
+                        )),
+              ),
+            ),
+            ActionChip(
+              avatar: const Icon(Icons.park_outlined, color: green, size: 19),
+              label: const Text('مزارع النخيل والعنب'),
+              backgroundColor: const Color(0xFFEAF5EA),
+              side: BorderSide.none,
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                    builder: (_) => PalmGrapePage(
+                          onCalculator: widget.onCalculator,
+                          onLibrary: () => Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                                builder: (_) => const LibraryPage()),
+                          ),
+                        )),
+              ),
+            ),
+            ActionChip(
+              avatar: const Icon(Icons.cloud_outlined, color: green, size: 19),
+              label: const Text('مكتبة الصور السحابية'),
+              backgroundColor: Colors.white,
+              side: const BorderSide(color: Color(0xFFDCE7DA)),
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                    builder: (_) => const CloudImageLibraryPage()),
+              ),
+            ),
           ],
         ),
         const SizedBox(height: 20),
@@ -2281,6 +2645,7 @@ class _WeatherCard extends StatelessWidget {
   final double? windSpeed;
   final String description;
   final String? updatedAt;
+  final List<Map<String, dynamic>> forecast;
   final VoidCallback onRefresh;
 
   const _WeatherCard({
@@ -2291,6 +2656,7 @@ class _WeatherCard extends StatelessWidget {
     required this.windSpeed,
     required this.description,
     required this.updatedAt,
+    this.forecast = const [],
     required this.onRefresh,
   });
 
@@ -2435,11 +2801,105 @@ class _WeatherCard extends StatelessWidget {
                 ),
               ],
             ),
+            if (forecast.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              for (final alert in _weatherAlerts(forecast))
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFFF4D6),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Icon(Icons.warning_amber_outlined,
+                            color: Color(0xFF9A7418)),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(alert,
+                              style: const TextStyle(
+                                  fontWeight: FontWeight.w800, height: 1.5)),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              SizedBox(
+                height: 92,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  itemCount: forecast.length,
+                  separatorBuilder: (_, __) => const SizedBox(width: 8),
+                  itemBuilder: (context, i) {
+                    final day = forecast[i];
+                    final date = DateTime.tryParse(day['date'].toString());
+                    return Container(
+                      width: 92,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFEEF6EE),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Text(date == null ? '' : '${date.day}/${date.month}',
+                              style:
+                                  const TextStyle(fontWeight: FontWeight.w900)),
+                          Text(
+                              '${(day['min'] as num?)?.round() ?? '--'}° / ${(day['max'] as num?)?.round() ?? '--'}°'),
+                          Text('مطر ${day['rain'] ?? '--'}%',
+                              style: const TextStyle(fontSize: 12)),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'توقعات Open-Meteo للمنيا استرشادية، راجع حالة أرضك قبل الري أو الرش.',
+                style: TextStyle(color: muted, fontSize: 12, height: 1.5),
+              ),
+            ],
           ],
         ],
       ),
     );
   }
+}
+
+List<String> _weatherAlerts(List<Map<String, dynamic>> forecast) {
+  final alerts = <String>[];
+  for (final day in forecast.take(3)) {
+    final date = DateTime.tryParse(day['date'].toString());
+    final label = date == null ? 'قريبًا' : '${date.day}/${date.month}';
+    final min = (day['min'] as num?)?.toDouble();
+    final max = (day['max'] as num?)?.toDouble();
+    final rain = (day['rain'] as num?)?.toDouble();
+    final wind = (day['wind'] as num?)?.toDouble();
+    if (min != null && min <= 5) {
+      alerts.add(
+          'تنبيه صقيع محتمل $label: الصغرى ${min.round()}°. غطِّ الشتلات الحساسة وراجع الري بحذر.');
+    }
+    if (max != null && max >= 40) {
+      alerts.add(
+          'تنبيه موجة حر $label: العظمى ${max.round()}°. راجع رطوبة التربة وتجنب الرش وقت الحر.');
+    }
+    if (wind != null && wind >= 30) {
+      alerts.add(
+          'رياح قوية متوقعة $label (${wind.round()} كم/س): أجل الرش حتى تهدأ الرياح.');
+    }
+    if (rain != null && rain >= 60) {
+      alerts.add(
+          'احتمال مطر مرتفع $label (${rain.round()}%): راجع موعد الري والصرف قبل إضافة ماء.');
+    }
+  }
+  return alerts.take(3).toList();
 }
 
 class _WeatherMetric extends StatelessWidget {
@@ -2677,10 +3137,20 @@ class MarketPricesPage extends StatelessWidget {
                 ),
                 title: Text(price.$1,
                     style: const TextStyle(fontWeight: FontWeight.w900)),
-                trailing: Text(
-                  price.$2,
-                  style: const TextStyle(
-                      color: green, fontWeight: FontWeight.w900),
+                subtitle: const Text(
+                  'المصدر: الأسعار المعلنة بسوق العبور للجملة • السوق: العبور • التاريخ: 26 ديسمبر 2026',
+                  style: TextStyle(height: 1.45),
+                ),
+                isThreeLine: true,
+                trailing: SizedBox(
+                  width: 104,
+                  child: Text(
+                    price.$2,
+                    textAlign: TextAlign.end,
+                    maxLines: 2,
+                    style: const TextStyle(
+                        color: green, fontWeight: FontWeight.w900),
+                  ),
                 ),
               ),
             ),
@@ -3341,6 +3811,8 @@ class _FarmLogPageState extends State<FarmLogPage> {
   Future<void> _save() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setStringList('farm_log_crops', crops.map(jsonEncode).toList());
+    await HasadNotifications.requestPermission();
+    await HasadNotifications.scheduleFarmReminders();
   }
 
   int _durationDays(PlantInfo plant) {
@@ -4060,8 +4532,7 @@ class PlantDetailPage extends StatelessWidget {
                           ActionChip(
                             label: Text(weedName),
                             backgroundColor: const Color(0xFFEAF5EA),
-                            side: const BorderSide(
-                                color: Color(0xFFDCE7DA)),
+                            side: const BorderSide(color: Color(0xFFDCE7DA)),
                             onPressed: () {
                               final matches = plantLibrary
                                   .where((p) => p.name == weedName)
@@ -4127,6 +4598,27 @@ class PlantDetailPage extends StatelessWidget {
             ),
             const SizedBox(height: 10),
           ],
+          if (commercialFarmGuides[plant.name] != null)
+            for (final section in commercialFarmGuides[plant.name]!) ...[
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(section.$1,
+                          style: const TextStyle(
+                              fontSize: 17,
+                              fontWeight: FontWeight.w900,
+                              color: green)),
+                      const SizedBox(height: 6),
+                      Text(section.$2, style: const TextStyle(height: 1.7)),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+            ],
           SizedBox(
             width: double.infinity,
             child: FilledButton.icon(
@@ -5939,11 +6431,16 @@ class _ProfilePageState extends State<ProfilePage> {
                 onChanged: (value) async {
                   final prefs = await SharedPreferences.getInstance();
                   await prefs.setBool('notifications', value);
+                  if (value) {
+                    await HasadNotifications.requestPermission();
+                    await HasadNotifications.scheduleFarmReminders();
+                  }
                   if (mounted) setState(() => notifications = value);
                 },
                 secondary: const Icon(Icons.notifications_none, color: green),
                 title: const Text('التنبيهات'),
-                subtitle: const Text('تنبيهات الري والمهام داخل التطبيق'),
+                subtitle:
+                    const Text('تذكيرات الهاتف ومركز التنبيهات داخل التطبيق'),
               ),
               _SettingsTile(
                 icon: Icons.location_on_outlined,
@@ -5975,6 +6472,38 @@ class _ProfilePageState extends State<ProfilePage> {
           ),
         ),
         const SizedBox(height: 18),
+        OutlinedButton.icon(
+          onPressed: () async {
+            await SupabaseService().signOut();
+            await _load();
+            if (context.mounted) {
+              _showMessage(context, 'تسجيل الخروج',
+                  'خرجت من الحساب على هذا الجهاز. بياناتك المحلية ما زالت موجودة.');
+            }
+          },
+          icon: const Icon(Icons.logout),
+          label: const Text('تسجيل الخروج'),
+        ),
+        const SizedBox(height: 10),
+        OutlinedButton.icon(
+          onPressed: () async {
+            try {
+              await SupabaseService().requestAccountDeletion();
+              if (context.mounted) {
+                _showMessage(context, 'طلب حذف الحساب',
+                    'وصل طلب حذف الحساب والبيانات. سيتم تنفيذه من الخادم بعد التحقق، ولا يمكن التراجع بعد الحذف النهائي.');
+              }
+            } on FormatException catch (error) {
+              if (context.mounted) {
+                _showMessage(context, 'طلب حذف الحساب', error.message);
+              }
+            }
+          },
+          icon: const Icon(Icons.person_remove_outlined, color: Colors.red),
+          label: const Text('طلب حذف الحساب والبيانات السحابية',
+              style: TextStyle(color: Colors.red)),
+        ),
+        const SizedBox(height: 10),
         OutlinedButton.icon(
           onPressed: () async {
             final prefs = await SharedPreferences.getInstance();
