@@ -5107,8 +5107,8 @@ class _AdvisorState extends State<AdvisorPage> {
     } catch (_) {}
     setState(() => listening = true);
     await _speech.listen(
-      localeId: localeId,
       listenOptions: stt.SpeechListenOptions(
+        localeId: localeId,
         listenMode: stt.ListenMode.dictation,
         partialResults: true,
         cancelOnError: true,
