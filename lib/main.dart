@@ -8,6 +8,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:speech_to_text/speech_to_text.dart' as stt;
 
 import 'app_icons.dart';
 import 'plant_images.dart';
@@ -3964,19 +3965,6 @@ class GeminiPlantScannerService {
   }
 }
 
-
-class _SpeechError { final String errorMsg; _SpeechError(this.errorMsg); }
-class _SpeechLocale { final String localeId; _SpeechLocale(this.localeId); }
-class _SpeechResult { final String recognizedWords; final bool finalResult; _SpeechResult(this.recognizedWords,this.finalResult); }
-class _SpeechListenOptions { final String? localeId; final int listenMode; final bool partialResults; final bool cancelOnError; final Duration listenFor; final Duration pauseFor; const _SpeechListenOptions({this.localeId,this.listenMode=0,this.partialResults=false,this.cancelOnError=false,this.listenFor=Duration.zero,this.pauseFor=Duration.zero}); }
-class _SpeechStub {
-  Future<bool> initialize({void Function(_SpeechError)? onError, void Function(String)? onStatus}) async => false;
-  Future<List<_SpeechLocale>> locales() async => [];
-  Future<void> listen({void Function(_SpeechResult)? onResult, _SpeechListenOptions? listenOptions}) async {}
-  Future<void> stop() async {}
-  Future<void> cancel() async {}
-}
-
 class PlantScannerScreen extends StatefulWidget {
   const PlantScannerScreen({super.key});
 
@@ -3986,7 +3974,7 @@ class PlantScannerScreen extends StatefulWidget {
 
 class _PlantScannerScreenState extends State<PlantScannerScreen> {
   final _scanner = GeminiPlantScannerService();
-  final _speech = _SpeechStub();
+  final _speech = stt.SpeechToText();
   final _noteController = TextEditingController();
   File? image;
   bool loading = false;
@@ -4219,9 +4207,9 @@ class _PlantScannerScreenState extends State<PlantScannerScreen> {
             if (recognition.finalResult) listening = false;
           });
         },
-        listenOptions: _SpeechListenOptions(
+        listenOptions: stt.SpeechListenOptions(
           localeId: chosen,
-          listenMode: 0,
+          listenMode: stt.ListenMode.dictation,
           partialResults: true,
           cancelOnError: true,
           listenFor: const Duration(seconds: 60),
