@@ -4,31 +4,33 @@
 
 - مشروع Supabase باسم `hasad` موجود، ورابطه:
   `https://snujberpivddlplutgsz.supabase.co`
-- ملف الخادم الجاهز هو `supabase/schema.sql`، لكنه **لم يُشغّل بعد** على المشروع
-  في هذه المرحلة، ولم تُنشر أي Edge Function، ولم يُدفع شيء إلى GitHub من هذه
-  المرحلة.
-- التطبيق يحتوي شاشات إنشاء حساب وتسجيل دخول برقم الموبايل وكلمة المرور،
+- ملف الخادم `supabase/schema.sql` **شُغّل على المشروع** في 26 ديسمبر 2026
+  (39 جدولًا، RLS مفعّل على كلها). لم تُنشر Edge Functions بعد.
+- التطبيق يحتوي شاشات إنشاء حساب وتسجيل دخول بالإيميل وكلمة المرور (الموبايل حقل اختياري في الملف الشخصي)،
   وطبقة REST، وطابور مزامنة محليًا، وزر طلب حذف حساب.
-- الحسابات السحابية لا تعمل فعليًا قبل: تشغيل SQL، تفعيل Phone Auth، وتمرير
-  المفتاح العام (anon/publishable) عند البناء.
+- حسابات الإيميل تعمل بعد: تشغيل ترحيل `supabase/migrations/20261226_email_first_auth.sql`
+  مرة واحدة، وتمرير المفتاح العام (anon/publishable) عند البناء.
 - قائمة التنفيذ خطوة بخطوة في `docs/activation-checklist.md`، وتصميم الدوال
   الخادمية في `supabase/functions/README.md`.
 
 ## نموذج الحساب
 
-- الهوية في Supabase Auth (`auth.users`): رقم موبايل + كلمة مرور.
+- الهوية في Supabase Auth (`auth.users`): إيميل + كلمة مرور حاليًا؛ دخول
+  الموبايل لاحقًا قبل الإطلاق العام بمزود SMS محلي عبر Send SMS Hook، لأن
+  مزودات SMS العالمية غالية على مصر.
   كلمة المرور لا تُحفظ في جداول التطبيق إطلاقًا.
-- الرقم يُرسل بصيغة دولية E.164، مثال: `+2010xxxxxxxx`. التطبيق الحالي
-  يحوّل الرقم المصري المحلي إلى هذه الصيغة قبل الإرسال.
-- `public.profiles` ملف خاص: الاسم، الرقم، الدور
+- رقم الموبايل اختياري في الملف الشخصي للتواصل فقط، ويُحفظ بصيغة دولية
+  E.164 مثال `+2010xxxxxxxx` إن أُدخل.
+- `public.profiles` ملف خاص: الاسم، الإيميل، رقم الموبايل الاختياري، الدور
   (`farmer` / `engineer` / `buyer` / `service_provider` / `admin`)،
   المحافظة/المركز/القرية. لا يستطيع المستخدم تعيين نفسه `admin` ولا تغيير
-  دوره أو رقمه من التطبيق؛ ذلك من SQL Editor/الخادم فقط.
+  دوره أو إيميله من التطبيق؛ ذلك من SQL Editor/الخادم فقط. يقدر يعدّل رقم
+  موبايله الاختياري.
 - `public.public_profiles` ملف عرض اختياري للسوق والخدمات: اسم عرض وموقع
   تقريبي وتقييم، **بلا رقم هاتف أو عنوان تفصيلي**. يُنشأ عندما يقرر المستخدم
   النشر في السوق/الخدمات، وعلامة التوثيق والتقييمات يديرها الخادم/المشرف.
 - تعيين أول مشرف يتم يدويًا من Ahmad في SQL Editor بعد إنشاء حسابه، بتحديث
-  `profiles.role` إلى `admin` لرقمه هو فقط. لا يوجد حساب مشرف مزروع في SQL.
+  `profiles.role` إلى `admin` لإيميله هو فقط. لا يوجد حساب مشرف مزروع في SQL.
 
 ## الجلسة وrefresh token — حدّ حالي مهم
 
@@ -143,7 +145,7 @@
 | Sentinel/Copernicus credentials | أسرار Edge Function الاستشعار | أبدًا |
 | Weather API key | سر Edge Function الطقس | أبدًا |
 | Prices source API key (إن وجد) | سر Edge Function الأسعار | أبدًا |
-| SMS provider credentials | إعدادات Supabase Auth فقط | أبدًا |
+| SMS provider credentials (لاحقًا، مزود محلي) | أسرار Send SMS Hook على الخادم فقط | أبدًا |
 | FCM/APNs credentials | أسرار دالة الإشعارات | أبدًا |
 
 المفتاح العام وحده لا يحمي البيانات؛ الحماية من RLS وسياسات Storage.
@@ -154,7 +156,7 @@
 التفاصيل والتحقق في `docs/activation-checklist.md`. باختصار:
 
 1. شغّل `supabase/schema.sql` في SQL Editor لمشروع `hasad`.
-2. فعّل **Authentication → Providers → Phone** ومزود SMS إن لزم تأكيد/OTP.
+2. تأكد أن **Authentication → Providers → Email** مفعّل، وشغّل `supabase/migrations/20261226_email_first_auth.sql` مرة واحدة. دخول الموبايل لاحقًا قبل الإطلاق العام بمزود SMS محلي عبر Send SMS Hook.
 3. انسخ **anon/publishable key** فقط من Project Settings → API.
 4. ابنِ بالمفتاح العام:
 

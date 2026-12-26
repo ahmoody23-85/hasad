@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:http/http.dart' as http;
@@ -31,9 +30,8 @@ const ink = Color(0xFF17251A);
 const muted = Color(0xFF526158);
 // مفتاح Gemini لا يدخل نسخة النشر إطلاقًا: طلبات الذكاء تمر بخادم وسيط
 // (Supabase Edge Function باسم gemini-proxy) يحمل المفتاح سرًا على الخادم.
-// المسار المباشر بالمفتاح متاح في نسخ التطوير (debug) فقط للتجربة المحلية،
-// ونسخة release تتجاهله حتى لو مُرّر بالخطأ وقت البناء.
-const geminiKey = String.fromEnvironment('GEMINI_API_KEY');
+// لا يوجد أي مسار مباشر بمفتاح داخل التطبيق؛ المفتاح العام الوحيد عند
+// البناء هو مفتاح Supabase العام (anon/publishable).
 const _aiProxyUrlEnv = String.fromEnvironment('HASAD_AI_PROXY_URL');
 String get aiProxyUrl => _aiProxyUrlEnv.trim().isNotEmpty
     ? _aiProxyUrlEnv.trim()
@@ -151,8 +149,7 @@ String geminiText(http.Response response) {
 }
 
 Future<String> geminiGenerate(Map<String, dynamic> body) async {
-  final useProxy = !kDebugMode || _aiProxyUrlEnv.trim().isNotEmpty;
-  if (useProxy) {
+  {
     final token = await SupabaseService().accessToken();
     if (token == null) {
       throw GeminiException(
@@ -198,78 +195,6 @@ Future<String> geminiGenerate(Map<String, dynamic> body) async {
       );
     }
   }
-  if (geminiKey.trim().isEmpty) {
-    throw GeminiException(
-      'خدمة الذكاء غير مضبوطة في هذه النسخة. يلزم ربطها بخادم وسيط آمن قبل النشر.',
-    );
-  }
-  final failures = <String>[];
-  String? lastError;
-
-  Future<http.Response> send(String model) {
-    return http
-        .post(
-          Uri.parse(
-            'https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent',
-          ),
-          headers: {
-            'Content-Type': 'application/json',
-            'x-goog-api-key': geminiKey.trim(),
-          },
-          body: jsonEncode(body),
-        )
-        .timeout(const Duration(seconds: 45));
-  }
-
-  bool retryable(int statusCode) =>
-      statusCode == 404 || statusCode == 429 || statusCode == 503;
-
-  Future<String?> attempt(String model, String label) async {
-    try {
-      final response = await send(model);
-      if (response.statusCode == 200) return geminiText(response);
-      if (!retryable(response.statusCode)) {
-        throw GeminiException(geminiErrorMessage(response));
-      }
-      failures.add('$label: ${response.statusCode}');
-      lastError = geminiErrorMessage(response);
-      return null;
-    } on TimeoutException {
-      failures.add('$label: انتهت المهلة');
-      lastError = 'انتهت مهلة الاتصال بـ Gemini.';
-      return null;
-    } on SocketException {
-      throw GeminiException(
-        'تعذر الاتصال بالإنترنت. تأكد من الشبكة ثم حاول مرة أخرى.',
-        isConnectivity: true,
-      );
-    } on http.ClientException {
-      throw GeminiException(
-        'تعذر الاتصال بخدمة Gemini. تأكد من الإنترنت ثم حاول مرة أخرى.',
-        isConnectivity: true,
-      );
-    }
-  }
-
-  for (var i = 0; i < geminiModels.length; i++) {
-    final result = await attempt(geminiModels[i], geminiModels[i]);
-    if (result != null) return result;
-    if (i < geminiModels.length - 1) {
-      await Future<void>.delayed(Duration(milliseconds: 600 + (i * 400)));
-    }
-  }
-
-  // One final short retry of the cheapest model for transient overload/quota.
-  await Future<void>.delayed(const Duration(milliseconds: 1500));
-  final retry =
-      await attempt(geminiModels.first, '${geminiModels.first} (إعادة)');
-  if (retry != null) return retry;
-
-  throw GeminiException(
-    'تعذر الوصول إلى Gemini بعد تجربة النماذج البديلة (${failures.join('، ')}). '
-    'قد يكون الضغط أو حد الاستخدام مؤقتًا؛ حاول مرة أخرى بعد قليل.'
-    '${lastError == null ? '' : '\n$lastError'}',
-  );
 }
 
 const supabaseUrl = String.fromEnvironment(
@@ -1853,7 +1778,7 @@ class SupabaseService {
       return;
     }
     // بيئات الاختبار/غير أندرويد فقط؛ نسخة أندرويد تستخدم Android Keystore.
-    await _writeAccessToken(token);
+    await prefs.setString('supabase_access_token', token);
   }
 
   Future<String?> _readAccessToken() async {
@@ -1901,7 +1826,8 @@ class SupabaseService {
 
   Future<Map<String, dynamic>> signUp({
     required String name,
-    required String phone,
+    required String email,
+    String? phone,
     required String password,
     required String role,
     required String governorate,
@@ -1917,10 +1843,11 @@ class SupabaseService {
           Uri.parse('$supabaseUrl/auth/v1/signup'),
           headers: _headers,
           body: jsonEncode({
-            'phone': phone,
+            'email': email,
             'password': password,
             'data': {
               'full_name': name,
+              if (phone != null && phone.isNotEmpty) 'phone': phone,
               'role': role,
               'governorate': governorate,
               'center': center,
@@ -1938,6 +1865,7 @@ class SupabaseService {
         token: token,
         userId: user['id'] as String,
         name: name,
+        email: email,
         phone: phone,
         role: role,
         governorate: governorate,
@@ -1950,7 +1878,7 @@ class SupabaseService {
   }
 
   Future<Map<String, dynamic>> signIn({
-    required String phone,
+    required String email,
     required String password,
   }) async {
     if (!isConfigured) {
@@ -1961,12 +1889,27 @@ class SupabaseService {
         .post(
           Uri.parse('$supabaseUrl/auth/v1/token?grant_type=password'),
           headers: _headers,
-          body: jsonEncode({'phone': phone, 'password': password}),
+          body: jsonEncode({'email': email, 'password': password}),
         )
         .timeout(const Duration(seconds: 20));
     final data = _decode(response);
     await _saveSession(data);
     return data;
+  }
+
+  Future<void> resetPassword(String email) async {
+    if (!isConfigured) {
+      throw const FormatException(
+          'خدمة الحسابات غير مفعّلة بعد في هذه النسخة.');
+    }
+    final response = await http
+        .post(
+          Uri.parse('$supabaseUrl/auth/v1/recover'),
+          headers: _headers,
+          body: jsonEncode({'email': email}),
+        )
+        .timeout(const Duration(seconds: 20));
+    _decode(response);
   }
 
   Future<void> _saveSession(Map<String, dynamic> data) async {
@@ -1981,7 +1924,7 @@ class SupabaseService {
             : null;
     if (token == null || token.isEmpty) return;
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('supabase_access_token', token);
+    await _writeAccessToken(token);
     final expiresAt = session['expires_at'];
     final expiresIn = session['expires_in'];
     final expiry = expiresAt is num
@@ -2199,7 +2142,8 @@ class SupabaseService {
     required String token,
     required String userId,
     required String name,
-    required String phone,
+    required String email,
+    String? phone,
     required String role,
     required String governorate,
     required String center,
@@ -2216,7 +2160,8 @@ class SupabaseService {
           body: jsonEncode({
             'id': userId,
             'full_name': name,
-            'phone': phone,
+            'email': email,
+            if (phone != null && phone.isNotEmpty) 'phone': phone,
             'role': role,
             'governorate': governorate,
             'center': center,
@@ -2247,10 +2192,38 @@ class SupabaseService {
           data['message'] ??
           data['error_description'] ??
           (nested is Map ? nested['message'] : nested);
-      throw FormatException(
-          message?.toString() ?? 'تعذر الاتصال بخدمة الحسابات.');
+      throw FormatException(_arabicAuthError(message?.toString()));
     }
     return data;
+  }
+
+  String _arabicAuthError(String? raw) {
+    final text = (raw ?? '').toLowerCase();
+    if (text.contains('invalid login credentials')) {
+      return 'الإيميل أو كلمة المرور غير صحيحة. راجعهم وحاول تاني.';
+    }
+    if (text.contains('already registered') ||
+        text.contains('already exists') ||
+        text.contains('user already')) {
+      return 'الإيميل ده مسجل قبل كده. جرّب تسجيل الدخول أو استعادة كلمة المرور.';
+    }
+    if (text.contains('email not confirmed') ||
+        text.contains('not confirmed')) {
+      return 'لسه ما أكدتش إيميلك. افتح رسالة التأكيد اللي وصلتك وبعدين سجّل الدخول.';
+    }
+    if (text.contains('password') &&
+        (text.contains('weak') ||
+            text.contains('short') ||
+            text.contains('at least'))) {
+      return 'كلمة المرور ضعيفة أو قصيرة. اختار كلمة مرور أطول.';
+    }
+    if (text.contains('invalid email') || text.contains('email address')) {
+      return 'اكتب إيميل صحيحًا.';
+    }
+    if (text.contains('rate limit') || text.contains('too many')) {
+      return 'محاولات كتير في وقت قصير. استنى شوية وحاول تاني.';
+    }
+    return 'تعذر الاتصال بخدمة الحسابات. تأكد من الإنترنت وحاول تاني.';
   }
 }
 
@@ -7448,6 +7421,7 @@ class ProfilePage extends StatefulWidget {
 
 class _ProfilePageState extends State<ProfilePage> {
   String name = '';
+  String email = '';
   String phone = '';
   bool notifications = true;
   LocalAccountDeletionRequest? pendingDeletion;
@@ -7464,6 +7438,7 @@ class _ProfilePageState extends State<ProfilePage> {
     if (!mounted) return;
     setState(() {
       name = prefs.getString('profile_name') ?? '';
+      email = prefs.getString('profile_email') ?? '';
       phone = prefs.getString('profile_phone') ?? '';
       notifications = prefs.getBool('notifications') ?? true;
       pendingDeletion = deletion;
@@ -7505,9 +7480,11 @@ class _ProfilePageState extends State<ProfilePage> {
                             fontSize: 20, fontWeight: FontWeight.w900),
                       ),
                       Text(
-                        phone.isEmpty
-                            ? 'سجّل برقم الموبايل لحفظ مزرعتك وسجلّك'
-                            : phone,
+                        email.isNotEmpty
+                            ? email
+                            : phone.isNotEmpty
+                                ? phone
+                                : 'سجّل بالإيميل لحفظ مزرعتك وسجلّك',
                         style: const TextStyle(color: muted),
                       ),
                     ],
@@ -7787,6 +7764,7 @@ class AuthPage extends StatefulWidget {
 class _AuthPageState extends State<AuthPage> {
   final formKey = GlobalKey<FormState>();
   final name = TextEditingController();
+  final email = TextEditingController();
   final phone = TextEditingController();
   final password = TextEditingController();
   final governorate = TextEditingController(text: 'المنيا');
@@ -7800,6 +7778,7 @@ class _AuthPageState extends State<AuthPage> {
   @override
   void dispose() {
     name.dispose();
+    email.dispose();
     phone.dispose();
     password.dispose();
     governorate.dispose();
@@ -7808,7 +7787,10 @@ class _AuthPageState extends State<AuthPage> {
     super.dispose();
   }
 
+  String get normalizedEmail => email.text.trim().toLowerCase();
+
   String get normalizedPhone {
+    if (phone.text.trim().isEmpty) return '';
     var value = normalizeDigits(phone.text).replaceAll(RegExp(r'[^0-9+]'), '');
     if (value.startsWith('0020')) {
       value = '+${value.substring(2)}';
@@ -7828,11 +7810,16 @@ class _AuthPageState extends State<AuthPage> {
     if (!service.isConfigured) {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('profile_name', name.text.trim());
-      await prefs.setString('profile_phone', normalizedPhone);
+      await prefs.setString('profile_email', normalizedEmail);
+      if (normalizedPhone.isEmpty) {
+        await prefs.remove('profile_phone');
+      } else {
+        await prefs.setString('profile_phone', normalizedPhone);
+      }
       if (!mounted) return;
       setState(() {
         message =
-            'حُفظ الاسم ورقم الموبايل على هذا الجهاز فقط. الحساب السحابي لن يعمل قبل تشغيل جداول Supabase وإضافة المفتاح العام عند بناء التطبيق.';
+            'حُفظ الاسم والإيميل على هذا الجهاز فقط. الحساب السحابي لن يعمل قبل إضافة المفتاح العام عند بناء التطبيق.';
       });
       return;
     }
@@ -7844,7 +7831,8 @@ class _AuthPageState extends State<AuthPage> {
       final data = signup
           ? await service.signUp(
               name: name.text.trim(),
-              phone: normalizedPhone,
+              email: normalizedEmail,
+              phone: normalizedPhone.isEmpty ? null : normalizedPhone,
               password: password.text,
               role: role,
               governorate: governorate.text.trim(),
@@ -7852,14 +7840,21 @@ class _AuthPageState extends State<AuthPage> {
               village: village.text.trim(),
             )
           : await service.signIn(
-              phone: normalizedPhone,
+              email: normalizedEmail,
               password: password.text,
             );
       final prefs = await SharedPreferences.getInstance();
       if (name.text.trim().isNotEmpty) {
         await prefs.setString('profile_name', name.text.trim());
       }
-      await prefs.setString('profile_phone', normalizedPhone);
+      await prefs.setString('profile_email', normalizedEmail);
+      if (signup) {
+        if (normalizedPhone.isEmpty) {
+          await prefs.remove('profile_phone');
+        } else {
+          await prefs.setString('profile_phone', normalizedPhone);
+        }
+      }
       final user = data['user'] is Map<String, dynamic>
           ? data['user'] as Map<String, dynamic>
           : null;
@@ -7869,7 +7864,7 @@ class _AuthPageState extends State<AuthPage> {
       await addHistoryEvent(
         'account',
         signup ? 'إنشاء حساب' : 'تسجيل دخول',
-        normalizedPhone,
+        normalizedEmail,
       );
       await service.flushSync(force: true);
       await service.flushAccountDeletionRequest();
@@ -7879,7 +7874,7 @@ class _AuthPageState extends State<AuthPage> {
       setState(() => message = signup
           ? hasSession
               ? 'تم إنشاء الحساب بنجاح.'
-              : 'تم إنشاء الحساب، لكن يلزم تأكيد رقم الموبايل قبل تسجيل الدخول وحفظ الملف الشخصي.'
+              : 'تم إنشاء الحساب. افتح إيميلك ودوس رابط التأكيد، وبعدين سجّل الدخول.'
           : 'تم تسجيل الدخول بنجاح.');
     } on FormatException catch (error) {
       if (mounted) setState(() => message = error.message);
@@ -7887,6 +7882,33 @@ class _AuthPageState extends State<AuthPage> {
       if (mounted) {
         setState(() => message =
             'تعذر الاتصال بخدمة الحسابات. تأكد من الإنترنت وإعدادات Supabase.');
+      }
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+  }
+
+  Future<void> _forgotPassword() async {
+    final value = normalizedEmail;
+    if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(value)) {
+      setState(() => message = 'اكتب إيميلك الأول عشان نبعت لك رابط استعادة كلمة المرور.');
+      return;
+    }
+    setState(() {
+      loading = true;
+      message = null;
+    });
+    try {
+      await SupabaseService().resetPassword(value);
+      if (mounted) {
+        setState(() => message =
+            'لو الإيميل ده مسجل عندنا، هيوصلك رابط استعادة كلمة المرور. راجع البريد الوارد والمزعج.');
+      }
+    } on FormatException catch (error) {
+      if (mounted) setState(() => message = error.message);
+    } catch (_) {
+      if (mounted) {
+        setState(() => message = 'تعذر إرسال رابط الاستعادة. تأكد من الإنترنت وحاول تاني.');
       }
     } finally {
       if (mounted) setState(() => loading = false);
@@ -7922,7 +7944,7 @@ class _AuthPageState extends State<AuthPage> {
                 ),
                 SizedBox(height: 6),
                 Text(
-                  'سجّل برقم الموبايل وكلمة مرور، وارجع لفحوصاتك ومهامك وجداول الري في أي وقت.',
+                  'سجّل بالإيميل وكلمة مرور، وارجع لفحوصاتك ومهامك وجداول الري في أي وقت. رقم الموبايل اختياري في ملفك.',
                   style: TextStyle(color: Color(0xFFE8F5E9), height: 1.65),
                 ),
               ],
@@ -7958,21 +7980,44 @@ class _AuthPageState extends State<AuthPage> {
                   const SizedBox(height: 12),
                 ],
                 TextFormField(
-                  controller: phone,
-                  keyboardType: TextInputType.phone,
+                  controller: email,
+                  keyboardType: TextInputType.emailAddress,
                   textDirection: TextDirection.ltr,
                   textAlign: TextAlign.right,
                   decoration: const InputDecoration(
-                    labelText: 'رقم الموبايل',
-                    hintText: '01000000000',
-                    prefixIcon: Icon(Icons.phone_outlined),
+                    labelText: 'البريد الإلكتروني',
+                    hintText: 'name@example.com',
+                    prefixIcon: Icon(Icons.email_outlined),
                   ),
-                  validator: (value) {
-                    final digits = normalizeDigits(value ?? '')
-                        .replaceAll(RegExp(r'\D'), '');
-                    return digits.length < 10 ? 'اكتب رقم موبايل صحيحًا' : null;
-                  },
+                  validator: (value) =>
+                      RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
+                              .hasMatch((value ?? '').trim())
+                          ? null
+                          : 'اكتب إيميل صحيحًا',
                 ),
+                if (signup) ...[
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: phone,
+                    keyboardType: TextInputType.phone,
+                    textDirection: TextDirection.ltr,
+                    textAlign: TextAlign.right,
+                    decoration: const InputDecoration(
+                      labelText: 'رقم الموبايل (اختياري)',
+                      hintText: '01000000000',
+                      helperText: 'للتواصل فقط، مش لتسجيل الدخول',
+                      prefixIcon: Icon(Icons.phone_outlined),
+                    ),
+                    validator: (value) {
+                      if ((value ?? '').trim().isEmpty) return null;
+                      final digits = normalizeDigits(value ?? '')
+                          .replaceAll(RegExp(r'\D'), '');
+                      return digits.length < 10
+                          ? 'اكتب رقم موبايل صحيحًا أو سيبه فاضي'
+                          : null;
+                    },
+                  ),
+                ],
                 const SizedBox(height: 12),
                 TextFormField(
                   controller: password,
@@ -8041,6 +8086,11 @@ class _AuthPageState extends State<AuthPage> {
                     label: Text(signup ? 'إنشاء الحساب' : 'تسجيل الدخول'),
                   ),
                 ),
+                if (!signup)
+                  TextButton(
+                    onPressed: loading ? null : _forgotPassword,
+                    child: const Text('نسيت كلمة المرور؟'),
+                  ),
               ],
             ),
           ),

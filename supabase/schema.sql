@@ -40,15 +40,18 @@ end;
 $$;
 
 -- ----------------------------------------------------------------------------
--- 1) الحسابات: موبايل + كلمة مرور عبر Supabase Auth (auth.users)
+-- 1) الحسابات: إيميل + كلمة مرور عبر Supabase Auth (auth.users)
 -- ----------------------------------------------------------------------------
--- كلمة المرور لا تُحفظ هنا إطلاقًا؛ Supabase Auth يديرها. رقم الهاتف يجب أن
--- يصل من التطبيق بصيغة E.164 مثل +2010xxxxxxxx (انظر docs/supabase-accounts.md).
+-- كلمة المرور لا تُحفظ هنا إطلاقًا؛ Supabase Auth يديرها. الإيميل هو هوية
+-- الدخول حاليًا، ورقم الموبايل حقل اختياري في الملف الشخصي بصيغة E.164
+-- مثل +2010xxxxxxxx إن أُدخل. دخول الموبايل لاحقًا بمزود SMS محلي عبر
+-- Send SMS Hook قبل الإطلاق العام (انظر docs/supabase-accounts.md).
 
 create table if not exists public.profiles (
   id uuid primary key references auth.users(id) on delete cascade,
   full_name text not null check (char_length(btrim(full_name)) between 2 and 120),
-  phone text unique not null check (phone ~ '^\+[1-9][0-9]{7,14}$'),
+  email text unique check (email is null or email ~* '^[^@\s]+@[^@\s]+\.[^@\s]+$'),
+  phone text unique check (phone is null or phone ~ '^\+[1-9][0-9]{7,14}$'),
   role text not null default 'farmer'
     constraint profiles_role_allowed
     check (role in ('farmer', 'engineer', 'buyer', 'service_provider', 'admin')),
@@ -68,6 +71,27 @@ alter table public.profiles add column if not exists avatar_path text;
 alter table public.profiles add column if not exists bio text;
 alter table public.profiles add column if not exists preferred_language text not null default 'ar';
 alter table public.profiles add column if not exists is_active boolean not null default true;
+-- ترقية الإيميل أولًا: الإيميل هوية الدخول والموبايل اختياري.
+alter table public.profiles add column if not exists email text;
+alter table public.profiles alter column phone drop not null;
+do $$
+begin
+  if exists (select 1 from pg_constraint where conname = 'profiles_phone_check') then
+    alter table public.profiles drop constraint profiles_phone_check;
+  end if;
+  if not exists (select 1 from pg_constraint where conname = 'profiles_phone_format') then
+    alter table public.profiles add constraint profiles_phone_format
+      check (phone is null or phone ~ '^\+[1-9][0-9]{7,14}$');
+  end if;
+  if not exists (select 1 from pg_constraint where conname = 'profiles_email_key') then
+    alter table public.profiles add constraint profiles_email_key unique (email);
+  end if;
+  if not exists (select 1 from pg_constraint where conname = 'profiles_email_format') then
+    alter table public.profiles add constraint profiles_email_format
+      check (email is null or email ~* '^[^@\s]+@[^@\s]+\.[^@\s]+$');
+  end if;
+end;
+$$;
 
 do $$
 begin
@@ -1091,9 +1115,10 @@ begin
   if tg_op = 'INSERT' then
     if new.role = 'admin' then raise exception 'admin role cannot be self-assigned'; end if;
   elsif tg_op = 'UPDATE' then
-    if new.id <> old.id or new.role <> old.role or new.phone <> old.phone
+    if new.id <> old.id or new.role <> old.role
+       or new.email is distinct from old.email
        or new.is_active <> old.is_active then
-      raise exception 'role, phone and active status are managed by the server';
+      raise exception 'role, email and active status are managed by the server';
     end if;
   end if;
   return new;
@@ -2281,7 +2306,7 @@ create policy hasad_public_storage_delete_admin on storage.objects
 -- 17) تعليقات توثيقية داخل قاعدة البيانات
 -- ----------------------------------------------------------------------------
 
-comment on table public.profiles is 'Private account profile; phone+password auth lives in auth.users, no password stored here.';
+comment on table public.profiles is 'Private account profile; email+password auth lives in auth.users, phone optional, no password stored here.';
 comment on table public.public_profiles is 'Safe public display profile for marketplace/services; no phone or detailed address.';
 comment on table public.sync_outbox is 'Per-user offline JSON outbox (events/offers/tasks/scans). Server worker applies and marks status; payload must never contain secrets.';
 comment on table public.account_deletion_requests is 'Deletion request record only. Actual account/data deletion needs a server Edge Function with service_role.';
