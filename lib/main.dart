@@ -4454,60 +4454,6 @@ class _DiseaseCard extends StatelessWidget {
   }
 }
 
-class _SuggestionCard extends StatelessWidget {
-  final String title;
-  final String body;
-  final IconData icon;
-  final VoidCallback onTap;
-
-  const _SuggestionCard({
-    required this.title,
-    required this.body,
-    required this.icon,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Card(
-      child: ListTile(
-        onTap: onTap,
-        contentPadding:
-            const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-        leading: Container(
-          width: 50,
-          height: 50,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            gradient: const LinearGradient(
-              begin: Alignment.topRight,
-              end: Alignment.bottomLeft,
-              colors: [Color(0xFFFFF3C4), Color(0xFFDCEEDC)],
-            ),
-            border: Border.all(color: warmGold.withOpacity(.75)),
-            boxShadow: const [
-              BoxShadow(
-                  color: Color(0x55000000),
-                  blurRadius: 9,
-                  offset: Offset(0, 5)),
-            ],
-          ),
-          child: Icon(icon, color: green, size: 24),
-        ),
-        title: Text(title,
-            style: const TextStyle(
-                fontSize: 15.5, fontWeight: FontWeight.w800, height: 1.35)),
-        subtitle: Padding(
-          padding: const EdgeInsets.only(top: 5),
-          child:
-              Text(body, style: const TextStyle(fontSize: 13.5, height: 1.55)),
-        ),
-        trailing: const Icon(Icons.arrow_back_ios_new, size: 15, color: green),
-      ),
-    );
-  }
-}
-
 class _EmptyCard extends StatelessWidget {
   final String text;
 
