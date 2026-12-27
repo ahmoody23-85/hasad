@@ -1719,6 +1719,21 @@ String normalizeArabicSearch(String value) {
       .replaceAll(RegExp(r'[\u064B-\u065F\u0670]'), '');
 }
 
+/// مطابقة بحث بالكلمات: تكفي كلمة واحدة دالة من عبارة البحث،
+/// فـ«الذرة الصفراء» تجد «الذرة الشامية» و«الذرة الرفيعة».
+bool arabicSearchMatches(String query, Iterable<String> fields) {
+  final normalizedQuery = normalizeArabicSearch(query);
+  if (normalizedQuery.isEmpty) return true;
+  final haystack = fields.map(normalizeArabicSearch).join(' ');
+  if (haystack.contains(normalizedQuery)) return true;
+  final words = normalizedQuery
+      .split(RegExp(r'\s+'))
+      .where((word) => word.length >= 3)
+      .toList();
+  if (words.isEmpty) return false;
+  return words.any(haystack.contains);
+}
+
 class HasadNotifications {
   static const _channel = MethodChannel('hasad/notifications');
 
@@ -2755,6 +2770,21 @@ class _HomePageState extends State<HomePage> {
           normalizeArabicSearch(disease.name).contains(query) ||
           normalizeArabicSearch(disease.crops).contains(query);
     }).toList();
+    // نتائج البحث النصي تظهر فورًا أسفل الحقل من مكتبة النباتات والأمراض.
+    final plantResults = query.isEmpty
+        ? const <PlantInfo>[]
+        : plantLibrary
+            .where((plant) => arabicSearchMatches(
+                query, [plant.name, plant.category, plant.problems]))
+            .take(8)
+            .toList();
+    final diseaseResults = query.isEmpty
+        ? const <DiseaseInfo>[]
+        : diseaseInfos
+            .where((disease) => arabicSearchMatches(
+                query, [disease.name, disease.crops, disease.signs]))
+            .take(4)
+            .toList();
 
     return DecoratedBox(
       decoration: const BoxDecoration(
@@ -2777,6 +2807,16 @@ class _HomePageState extends State<HomePage> {
               textInputAction: TextInputAction.search,
               onChanged: (value) =>
                   setState(() => query = normalizeArabicSearch(value)),
+              onSubmitted: (_) {
+                if (plantResults.isNotEmpty) {
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) =>
+                          PlantDetailPage(plant: plantResults.first),
+                    ),
+                  );
+                }
+              },
               decoration: const InputDecoration(
                 hintText: 'ابحث عن محصول أو مرض أو آفة',
                 prefixIcon: Icon(Icons.search, color: green),
@@ -2787,6 +2827,74 @@ class _HomePageState extends State<HomePage> {
               ),
             ),
           ),
+          if (query.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            if (plantResults.isEmpty && diseaseResults.isEmpty)
+              const _EmptyCard(
+                  text:
+                      'لا توجد نتائج مطابقة في المكتبة. جرّب كلمة أقصر، زي «ذرة» أو «طماطم» أو «بياض».')
+            else
+              Container(
+                decoration: _raised3D(radius: 18),
+                child: Column(
+                  children: [
+                    for (final plant in plantResults)
+                      ListTile(
+                        leading: imagesForPlant(plant.name).isEmpty
+                            ? CircleAvatar(
+                                backgroundColor: const Color(0xFFEAF5EA),
+                                child: Icon(plant.icon, color: green),
+                              )
+                            : ClipRRect(
+                                borderRadius: BorderRadius.circular(10),
+                                child: Image.memory(
+                                  imagesForPlant(plant.name).first.bytes,
+                                  width: 44,
+                                  height: 44,
+                                  fit: BoxFit.cover,
+                                ),
+                              ),
+                        title: Text(plant.name,
+                            style:
+                                const TextStyle(fontWeight: FontWeight.w900)),
+                        subtitle: Text('${plant.category} • ${plant.season}'),
+                        trailing:
+                            const Icon(Icons.arrow_back_ios_new, size: 16),
+                        onTap: () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => PlantDetailPage(plant: plant),
+                          ),
+                        ),
+                      ),
+                    for (final disease in diseaseResults)
+                      ListTile(
+                        leading: CircleAvatar(
+                          backgroundColor: const Color(0xFFFFF3E0),
+                          child: Icon(disease.icon, color: green),
+                        ),
+                        title: Text(disease.name,
+                            style:
+                                const TextStyle(fontWeight: FontWeight.w900)),
+                        subtitle: Text('مرض/آفة • ${disease.crops}'),
+                        trailing:
+                            const Icon(Icons.arrow_back_ios_new, size: 16),
+                        onTap: () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => DetailPage(
+                              title: disease.name,
+                              subtitle: disease.crops,
+                              body:
+                                  'العلامات:\n${disease.signs}\n\nالوقاية:\n${disease.prevention}\n\nالتشخيص من الصورة استرشادي، أكّده مع مهندس زراعي قبل الرش.',
+                              icon: disease.icon,
+                              colors: disease.colors,
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+          ],
           const SizedBox(height: 24),
           _HomeGroup(
             title: 'افحص واسأل',
@@ -5299,9 +5407,8 @@ class _LibraryPageState extends State<LibraryPage> {
     final plants = plantLibrary.where((plant) {
       final inCategory = category == 'الكل' || plant.category == category;
       final inQuery = query.isEmpty ||
-          normalizeArabicSearch(plant.name).contains(query) ||
-          normalizeArabicSearch(plant.category).contains(query) ||
-          normalizeArabicSearch(plant.problems).contains(query);
+          arabicSearchMatches(
+              query, [plant.name, plant.category, plant.problems]);
       final images = imagesForPlant(plant.name);
       final inQuality = switch (qualityFilter) {
         'المفضلة' => favorites.contains(plant.name),
