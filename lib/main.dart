@@ -285,12 +285,18 @@ Future<String?> cloudMaleVoiceFile(String text, String dialect) async {
       if (decoded is! Map<String, dynamic>) return null;
       final audio64 = decoded['audioBase64']?.toString() ?? '';
       if (audio64.isEmpty) return null;
-      final pcm = base64Decode(audio64);
-      if (pcm.length < 1000) return null;
+      final audio = base64Decode(audio64);
+      if (audio.length < 1000) return null;
+      final mime = decoded['mimeType']?.toString().toLowerCase() ?? '';
       final dir = await getTemporaryDirectory();
+      final stamp = DateTime.now().millisecondsSinceEpoch;
+      // بعض النماذج ترجع WAV جاهزًا، وبعضها PCM خامًا يحتاج ترويسة.
+      final isWav = mime.contains('wav') ||
+          (audio.length > 4 && String.fromCharCodes(audio.take(4)) == 'RIFF');
       final file = File(
-          '${dir.path}/hasad_voice_${DateTime.now().millisecondsSinceEpoch}.wav');
-      await file.writeAsBytes(_wavFromPcm24k(pcm), flush: true);
+          '${dir.path}/hasad_voice_$stamp.${isWav ? 'wav' : 'wav'}');
+      await file.writeAsBytes(isWav ? audio : _wavFromPcm24k(audio),
+          flush: true);
       return file.path;
     }
     return null;

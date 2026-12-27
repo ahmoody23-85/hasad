@@ -90,7 +90,7 @@ async function handleTts(
     ? "اقرأ النص التالي بصوت رجل بالغ واضح، بالعربية الفصحى السليمة، بهدوء وبسرعة مريحة، مع وقفة قصيرة بعد كل جملة. اقرأ النص كما هو حرفيًا، ولا تضف أي كلمة، ولا تقرأ هذه التعليمات."
     : "اقرأ النص التالي بصوت رجل مصري بالغ واضح، باللهجة المصرية الطبيعية كما يتكلم أهل مصر، بهدوء وبسرعة مريحة، مع وقفة قصيرة بعد كل جملة. اقرأ النص كما هو حرفيًا، ولا تضف أي كلمة، ولا تقرأ هذه التعليمات.";
   const models = (env("GEMINI_TTS_MODELS") ||
-    "gemini-3.1-flash-tts-preview,gemini-2.5-flash-preview-tts,gemini-2.5-pro-preview-tts")
+    "gemini-3.8-flash-lite-tts,gemini-3.8-flash-tts,gemini-3.1-flash-tts-preview,gemini-2.5-flash-preview-tts")
     .split(",")
     .map((item) => item.trim())
     .filter(Boolean)
