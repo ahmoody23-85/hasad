@@ -46,6 +46,16 @@ const geminiModels = <String>[
   'gemini-4-hydrogen',
 ];
 
+Future<void> copyHasadText(BuildContext context, String text) async {
+  if (text.trim().isEmpty) return;
+  await Clipboard.setData(ClipboardData(text: text));
+  if (context.mounted) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('اتنسخ'), duration: Duration(seconds: 2)),
+    );
+  }
+}
+
 /// يجهّز الرد للنطق بلغة سهلة على المزارع.
 ///
 /// يزيل علامات التنسيق والكلمات الإنجليزية الشائعة، ويحوّل النسب
@@ -6601,9 +6611,29 @@ class _ScanResultContent extends StatelessWidget {
     final steps = (result['treatment_steps'] as List? ?? [])
         .map((e) => e.toString())
         .toList();
-    return Column(
+    final summary = [
+      'النبات: ${result['crop_name'] ?? '-'}',
+      'الحالة: ${result['is_healthy'] == true ? 'سليم' : 'يحتاج متابعة'}',
+      'المرض أو الآفة: ${result['disease_name'] ?? '-'}',
+      'درجة الخطورة: ${result['severity'] ?? '-'}',
+      'درجة الثقة: ${result['confidence'] ?? '-'}%',
+      if (steps.isNotEmpty) 'خطوات العلاج:',
+      for (var i = 0; i < steps.length; i++) '${i + 1}. ${steps[i]}',
+      'نصيحة الوقاية: ${result['prevention_tip'] ?? '-'}',
+    ].join('\n');
+    return GestureDetector(
+      onLongPress: () => copyHasadText(context, summary),
+      child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        Align(
+          alignment: Alignment.centerLeft,
+          child: OutlinedButton.icon(
+            onPressed: () => copyHasadText(context, summary),
+            icon: const Icon(Icons.copy, size: 18),
+            label: const Text('نسخ النتيجة'),
+          ),
+        ),
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -6747,6 +6777,7 @@ class _ScanResultContent extends StatelessWidget {
           ),
         ),
       ],
+      ),
     );
   }
 }
@@ -7632,24 +7663,31 @@ class _AdvisorState extends State<AdvisorPage> {
             ),
           ),
         SizedBox(
-          height: 52,
-          child: ListView(
+          height: 56,
+          child: SingleChildScrollView(
             scrollDirection: Axis.horizontal,
+            physics: const BouncingScrollPhysics(
+                parent: AlwaysScrollableScrollPhysics()),
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            children: [
-              for (final preset in [
-                'أروي بنجر السكر إمتى؟',
-                'أعرف نقص النيتروجين إزاي؟',
-                'أحمي الطماطم من الندوة إزاي؟',
-              ])
-                Padding(
-                  padding: const EdgeInsets.only(left: 8),
-                  child: ActionChip(
-                    label: Text(preset),
-                    onPressed: loading ? null : () => ask(preset),
+            child: Row(
+              children: [
+                for (final preset in [
+                  'أروي بنجر السكر إمتى؟',
+                  'أعرف نقص النيتروجين إزاي؟',
+                  'أحمي الطماطم من الندوة إزاي؟',
+                  'الشجر ما بيكبرش، أعمل إيه؟',
+                  'أسمّد القمح إمتى؟',
+                  'أحارب الحشائش إزاي؟',
+                ])
+                  Padding(
+                    padding: const EdgeInsets.only(left: 8),
+                    child: ActionChip(
+                      label: Text(preset),
+                      onPressed: loading ? null : () => ask(preset),
+                    ),
                   ),
-                ),
-            ],
+              ],
+            ),
           ),
         ),
         Expanded(
@@ -7671,7 +7709,10 @@ class _AdvisorState extends State<AdvisorPage> {
               return Align(
                 alignment:
                     farmer ? Alignment.centerLeft : Alignment.centerRight,
-                child: Container(
+                child: GestureDetector(
+                  onLongPress: () =>
+                      copyHasadText(context, message['text'] ?? ''),
+                  child: Container(
                   constraints: BoxConstraints(
                     maxWidth: (MediaQuery.of(context).size.width * .82)
                         .clamp(220.0, 330.0),
@@ -7695,19 +7736,28 @@ class _AdvisorState extends State<AdvisorPage> {
                           height: 1.65,
                         ),
                       ),
-                      if (!farmer)
-                        Align(
-                          alignment: Alignment.centerRight,
-                          child: TextButton.icon(
-                            onPressed: () => _speak(
-                              message['text'] ?? '',
-                              force: true,
-                            ),
-                            icon: const Icon(Icons.replay, size: 20),
-                            label: const Text('اسمع تاني'),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          TextButton.icon(
+                            onPressed: () => copyHasadText(
+                                context, message['text'] ?? ''),
+                            icon: const Icon(Icons.copy, size: 18),
+                            label: const Text('نسخ'),
                           ),
-                        ),
+                          if (!farmer)
+                            TextButton.icon(
+                              onPressed: () => _speak(
+                                message['text'] ?? '',
+                                force: true,
+                              ),
+                              icon: const Icon(Icons.replay, size: 20),
+                              label: const Text('اسمع تاني'),
+                            ),
+                        ],
+                      ),
                     ],
+                  ),
                   ),
                 ),
               );
