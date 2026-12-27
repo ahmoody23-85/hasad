@@ -2945,7 +2945,7 @@ class _HomePageState extends State<HomePage> {
                                 child: Image.memory(
                                   imagesForPlant(plant.name).first.bytes,
                                   width: 44,
-                                  height: 44,
+                                  height: 38,
                                   fit: BoxFit.cover,
                                 ),
                               ),
@@ -6871,7 +6871,7 @@ class _ScanResultContent extends StatelessWidget {
           const SizedBox(height: 8),
           const Text(
             'احتمالات بديلة — لا تعالج على أساسها وحدها',
-            style: TextStyle(fontSize: 17, fontWeight: FontWeight.w900),
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900),
           ),
           const SizedBox(height: 8),
           for (final raw in (result['alternatives'] as List))
@@ -7770,23 +7770,23 @@ class _AdvisorState extends State<AdvisorPage> {
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
+          padding: const EdgeInsets.fromLTRB(8, 2, 8, 0),
           child: Card(
             color: const Color(0xFFEAF5EA),
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
               child: Row(
                 children: [
                   Container(
-                    width: 40,
-                    height: 40,
+                    width: 32,
+                    height: 32,
                     decoration: BoxDecoration(
                       gradient:
                           const LinearGradient(colors: [green, freshGreen]),
                       borderRadius: BorderRadius.circular(14),
                     ),
                     child: const Icon(Icons.chat_bubble,
-                        color: Colors.white, size: 22),
+                        color: Colors.white, size: 18),
                   ),
                   const SizedBox(width: 10),
                   const Expanded(
@@ -8021,7 +8021,7 @@ class _AdvisorState extends State<AdvisorPage> {
         Expanded(
           child: ListView.builder(
             controller: _messagesScroll,
-            padding: const EdgeInsets.fromLTRB(12, 6, 12, 12),
+            padding: const EdgeInsets.fromLTRB(8, 8, 8, 14),
             itemCount: messages.length + (loading ? 1 : 0),
             itemBuilder: (context, i) {
               if (loading && i == messages.length) {
@@ -8040,11 +8040,11 @@ class _AdvisorState extends State<AdvisorPage> {
                     farmer ? Alignment.centerLeft : Alignment.centerRight,
                 child: Container(
                   constraints: BoxConstraints(
-                    maxWidth: (MediaQuery.of(context).size.width * .90)
-                        .clamp(240.0, 380.0),
+                    maxWidth: (MediaQuery.of(context).size.width * .97)
+                        .clamp(280.0, 620.0),
                   ),
-                  margin: const EdgeInsets.only(bottom: 10),
-                  padding: const EdgeInsets.all(14),
+                  margin: const EdgeInsets.only(bottom: 12),
+                  padding: const EdgeInsets.fromLTRB(18, 16, 18, 10),
                   decoration: BoxDecoration(
                     color: farmer ? green : Colors.white,
                     borderRadius: BorderRadius.circular(20),
@@ -8059,8 +8059,8 @@ class _AdvisorState extends State<AdvisorPage> {
                         message['text'] ?? '',
                         style: TextStyle(
                           color: farmer ? Colors.white : ink,
-                          fontSize: 16,
-                          height: 1.7,
+                          fontSize: 18.5,
+                          height: 1.85,
                         ),
                       ),
                       Row(
@@ -8091,14 +8091,15 @@ class _AdvisorState extends State<AdvisorPage> {
           ),
         ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
+          padding: const EdgeInsets.fromLTRB(8, 4, 8, 10),
           child: Row(
             children: [
               Expanded(
                 child: TextField(
                   controller: question,
-                  minLines: 1,
-                  maxLines: 3,
+                  minLines: 2,
+                  maxLines: 4,
+                  style: const TextStyle(fontSize: 17.5, height: 1.6),
                   decoration: const InputDecoration(
                     hintText: 'اكتب سؤالك الزراعي...',
                   ),

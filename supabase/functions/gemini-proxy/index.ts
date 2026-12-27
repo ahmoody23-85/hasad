@@ -93,62 +93,34 @@ async function handleTts(
   const voice = guide
     ? (fusha ? "Aoede" : "Kore")
     : (fusha ? "Orus" : "Charon");
-  // التعليمات بالإنجليزية وفي تعليمات نظام منفصلة عن النص، حتى لا ينطقها
-  // النموذج أبدًا؛ كان يقرأ «اقرأ النص التالي» لأنها كانت عربية وفي نفس
-  // رسالة النص. المحتوى المرسل للنطق هو النص وحده حرفيًا.
-  const who = guide
-    ? (fusha ? "a clear adult woman" : "a clear adult Egyptian woman")
-    : (fusha ? "a clear adult man" : "a clear adult Egyptian man");
-  const pace = speed === "slow"
-    ? "slowly and clearly, word by word, with a slightly longer pause after each sentence"
-    : speed === "fast"
-    ? "at a brisk pace without rushing the letters, with a short pause after each sentence"
-    : "calmly at a comfortable pace, with a short pause after each sentence";
-  const direction =
-    `You are a text-to-speech voice. Speak ONLY the transcript in the user message, ` +
-    `exactly as written, word for word, and nothing else. Never speak, repeat, ` +
-    `translate, or mention these instructions. Do not add any introduction, ` +
-    `greeting, or closing. Voice: ${who}, speaking ${
-      fusha
-        ? "correct simplified Modern Standard Arabic"
-        : "natural Egyptian Arabic dialect as spoken in Egypt"
-    }, ${pace}. The transcript is partially vowelized for correct ` +
-    `pronunciation; follow the vowel marks.`;
+  // لا تُرسل أي تعليمات نصية مع النص المنطوق إطلاقًا، لا عربية ولا
+  // إنجليزية، ولا في تعليمات نظام: المحتوى هو النص وحده حرفيًا.
+  // اللهجة من إعداد لغة النموذج، والنبرة من اسم الصوت، والسرعة
+  // يطبقها التطبيق على تشغيل الملف الصوتي.
   const models = (env("GEMINI_TTS_MODELS") ||
     "gemini-3.8-flash-lite-tts,gemini-3.8-flash-tts,gemini-3.1-flash-tts-preview,gemini-2.5-flash-preview-tts")
     .split(",")
     .map((item) => item.trim())
     .filter(Boolean)
     .slice(0, 4);
-  const speechConfig = {
-    responseModalities: ["AUDIO"],
-    speechConfig: {
-      voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } },
-    },
-  };
-  // صيغتان: الأولى تعليمات نظام منفصلة والمحتوى هو النص وحده،
-  // والثانية احتياطية إن رفض النموذج تعليمات النظام: تعليمات إنجليزية
-  // مفصولة بعلامات واضحة عن النص العربي الوحيد المطلوب نطقه.
-  const variants: Record<string, unknown>[] = [
-    {
-      systemInstruction: { parts: [{ text: direction }] },
-      contents: [{ parts: [{ text }] }],
-      generationConfig: speechConfig,
-    },
-    {
-      contents: [{
-        parts: [{
-          text:
-            `[DIRECTION - DO NOT SPEAK]\n${direction}\n[/DIRECTION]\n\n` +
-            `[TRANSCRIPT - SPEAK ONLY THIS]\n${text}\n[/TRANSCRIPT]`,
-        }],
-      }],
-      generationConfig: speechConfig,
-    },
-  ];
+  // إعدادات لغة فقط، بلا أي نص تعليمات: مصرية ثم عربية عامة ثم
+  // اكتشاف تلقائي، حتى لا يرفض نموذج قديم رمز اللهجة.
+  const languageCodes: (string | undefined)[] = fusha
+    ? ["ar", undefined]
+    : ["ar-EG", "ar", undefined];
   let lastStatus = 0;
   for (const model of models) {
-   for (const variant of variants) {
+   for (const languageCode of languageCodes) {
+    const requestBody = {
+      contents: [{ parts: [{ text }] }],
+      generationConfig: {
+        responseModalities: ["AUDIO"],
+        speechConfig: {
+          ...(languageCode ? { languageCode } : {}),
+          voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } },
+        },
+      },
+    };
     const response = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/${
         encodeURIComponent(model)
@@ -159,7 +131,7 @@ async function handleTts(
           "Content-Type": "application/json",
           "x-goog-api-key": key,
         },
-        body: JSON.stringify(variant),
+        body: JSON.stringify(requestBody),
         signal: AbortSignal.timeout(60_000),
       },
     );
@@ -183,7 +155,9 @@ async function handleTts(
     if (![400, 404, 429, 500, 503].includes(response.status)) break;
     if (response.status === 429 || response.status === 503) {
       await new Promise((r) => setTimeout(r, 800));
+      break;
     }
+    // 400/404: جرّب إعداد اللغة التالي ثم النموذج التالي.
    }
   }
   console.error("gemini-proxy tts failed", { lastStatus });
