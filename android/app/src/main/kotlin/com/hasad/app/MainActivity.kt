@@ -119,18 +119,19 @@ class MainActivity : FlutterActivity() {
             metadata.contains("ar-eg") || metadata.contains("ar_eg")
     }
 
-    private fun voiceScore(voice: Voice, dialect: String = "egyptian"): Int {
+    private fun voiceScore(voice: Voice, dialect: String = "egyptian", persona: String = "engineer"): Int {
         val egyptian = isEgyptianVoice(voice)
         val gender = detectVoiceGender(voice)
 
-        // الأولوية المطلوبة: مصري رجالي، ثم عربي رجالي، ثم أي عربي واضح.
-        // الصوت غير المعلن جنسه يسبق الصوت المعلن أنه نسائي، لكن لا ندّعي
-        // أنه رجالي ما لم يعلن المحرك ذلك في الاسم أو الخصائص.
-        // مصري: مصري رجالي أولًا. فصحى: عربي رجالي غير مصري أولًا.
+        // الأولوية حسب النبرة المختارة: مهندس زراعي ذكر (الافتراضي)
+        // أو مرشدة زراعية أنثى. الصوت غير المعلن جنسه يسبق الجنس
+        // الآخر، ولا ندّعي جنسًا لم يعلنه المحرك.
+        // مصري: مصري أولًا. فصحى: عربي غير مصري أولًا.
         val preferredRegion = if (dialect == "fusha") !egyptian else egyptian
+        val wanted = if (persona == "guide") VoiceGender.FEMALE else VoiceGender.MALE
         var score = when {
-            preferredRegion && gender == VoiceGender.MALE -> 4000
-            gender == VoiceGender.MALE -> 3000
+            preferredRegion && gender == wanted -> 4000
+            gender == wanted -> 3000
             preferredRegion && gender == VoiceGender.UNKNOWN -> 2000
             gender == VoiceGender.UNKNOWN -> 1000
             preferredRegion -> 500
@@ -149,7 +150,7 @@ class MainActivity : FlutterActivity() {
         return score
     }
 
-    private fun rankedArabicVoices(engine: TextToSpeech, dialect: String = "egyptian"): List<Voice> {
+    private fun rankedArabicVoices(engine: TextToSpeech, dialect: String = "egyptian", persona: String = "engineer"): List<Voice> {
         val voices = try {
             engine.voices.orEmpty()
         } catch (_: Exception) {
@@ -163,7 +164,7 @@ class MainActivity : FlutterActivity() {
                     voice.features.orEmpty()
             }
             .sortedWith(
-                compareByDescending<Voice> { voiceScore(it, dialect) }
+                compareByDescending<Voice> { voiceScore(it, dialect, persona) }
                     .thenByDescending { it.quality }
                     .thenBy { it.latency }
                     .thenBy { it.name.orEmpty() }
@@ -172,7 +173,9 @@ class MainActivity : FlutterActivity() {
 
     private fun configureArabicVoice(
         dialect: String = "egyptian",
-        voiceName: String? = null
+        voiceName: String? = null,
+        persona: String = "engineer",
+        rate: Float = 1.0f
     ): Boolean {
         val engine = tts ?: return false
         val egyptian = if (dialect == "fusha") Locale("ar") else Locale("ar", "EG")
@@ -181,7 +184,7 @@ class MainActivity : FlutterActivity() {
 
         // اضبط لغة الصوت المرشح أولًا، ثم عيّن الصوت نفسه؛ فاستدعاء
         // setLanguage بعد setVoice قد يعيد المحرك إلى الصوت الافتراضي.
-        val ranked = rankedArabicVoices(engine, dialect)
+        val ranked = rankedArabicVoices(engine, dialect, persona)
         val ordered = if (voiceName.isNullOrBlank()) ranked
             else ranked.sortedByDescending { it.name == voiceName }
         for (voice in ordered) {
@@ -217,9 +220,9 @@ class MainActivity : FlutterActivity() {
             }
         }
 
-        // سرعة أبطأ قليلًا ونبرة طبيعية حتى يسمع المزارع كل خطوة بوضوح.
-        engine.setSpeechRate(0.82f)
-        engine.setPitch(0.96f)
+        // سرعة القراءة المختارة فوق أساس أبطأ قليلًا، ونبرة حسب الشخصية.
+        engine.setSpeechRate((0.82f * rate).coerceIn(0.4f, 1.6f))
+        engine.setPitch(if (persona == "guide") 1.05f else 0.96f)
         return languageResult != TextToSpeech.LANG_MISSING_DATA &&
             languageResult != TextToSpeech.LANG_NOT_SUPPORTED
     }
@@ -236,12 +239,14 @@ class MainActivity : FlutterActivity() {
                         val text = call.argument<String>("text")?.trim().orEmpty()
                         val dialect = call.argument<String>("dialect") ?: "egyptian"
                         val voiceName = call.argument<String>("voiceName")
+                        val persona = call.argument<String>("persona") ?: "engineer"
+                        val rate = (call.argument<Double>("rate") ?: 1.0).toFloat()
                         if (!ttsReady || text.isBlank()) {
                             result.success(false)
                         } else {
                             // أعد ضبط العربية والسرعة قبل كل رد، فقد يغيّر
                             // المستخدم محرك الصوت أو إعداداته بين الردود.
-                            ttsReady = configureArabicVoice(dialect, voiceName)
+                            ttsReady = configureArabicVoice(dialect, voiceName, persona, rate)
                             if (!ttsReady) {
                                 result.success(false)
                                 return@setMethodCallHandler
@@ -299,6 +304,7 @@ class MainActivity : FlutterActivity() {
                     "playFile" -> {
                         // تشغيل صوت الرجل عالي الجودة القادم من الخادم.
                         val path = call.argument<String>("path").orEmpty()
+                        val rate = (call.argument<Double>("rate") ?: 1.0).toFloat()
                         tts?.stop()
                         stopPlayer(true)
                         if (path.isBlank() || !File(path).exists()) {
@@ -321,6 +327,12 @@ class MainActivity : FlutterActivity() {
                                     true
                                 }
                                 mp.prepare()
+                                if (Build.VERSION.SDK_INT >= 23 && rate != 1.0f) {
+                                    try {
+                                        mp.playbackParams = mp.playbackParams
+                                            .setSpeed(rate.coerceIn(0.5f, 1.6f))
+                                    } catch (_: Exception) {}
+                                }
                                 mp.start()
                             } catch (_: Exception) {
                                 stopPlayer(true)

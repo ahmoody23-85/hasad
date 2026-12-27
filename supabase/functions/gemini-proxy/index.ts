@@ -48,8 +48,9 @@ function guestRateLimit(req: Request): void {
 }
 
 
-// صوت رجالي عالي الجودة عبر Gemini TTS بالمفتاح الحالي على الخادم.
-// ذكر في المصري والفصحى معًا، بصوتين مختلفين حتى يغيّر الاختيار الصوت فعلًا.
+// صوت عالي الجودة عبر Gemini TTS بالمفتاح الحالي على الخادم.
+// النبرة: مهندس زراعي (ذكر، الافتراضي) أو مرشدة زراعية (أنثى)،
+// وسرعة القراءة: بطيء أو متوسط أو سريع. كل اختيار يغيّر الصوت فعلًا.
 function extractAudio(data: Record<string, unknown>): { data: string; mimeType: string } | null {
   const candidates = data.candidates;
   if (!Array.isArray(candidates) || !candidates.length) return null;
@@ -84,11 +85,25 @@ async function handleTts(
     throw new HttpError(400, "invalid_request", "نص النطق فارغ.");
   }
   const fusha = body.dialect === "fusha";
-  // Charon وOrus صوتان رجاليان في أصوات Gemini الجاهزة.
-  const voice = fusha ? "Orus" : "Charon";
+  const guide = body.persona === "guide";
+  const speed = body.speed === "slow" || body.speed === "fast"
+    ? body.speed
+    : "medium";
+  // أصوات Gemini الجاهزة: Charon وOrus رجاليان، Kore وAoede نسائيان.
+  const voice = guide
+    ? (fusha ? "Aoede" : "Kore")
+    : (fusha ? "Orus" : "Charon");
+  const who = guide
+    ? (fusha ? "امرأة بالغة واضحة" : "امرأة مصرية بالغة واضحة")
+    : (fusha ? "رجل بالغ واضح" : "رجل مصري بالغ واضح");
+  const pace = speed === "slow"
+    ? "ببطء واضح، كلمة كلمة، مع وقفة أطول قليلًا بعد كل جملة، حتى يسمع كبار السن كل خطوة"
+    : speed === "fast"
+    ? "بسرعة نشيطة من غير استعجال يضيّع الحروف، مع وقفة قصيرة بعد كل جملة"
+    : "بهدوء وبسرعة مريحة، مع وقفة قصيرة بعد كل جملة";
   const direction = fusha
-    ? "اقرأ النص التالي بصوت رجل بالغ واضح، بالعربية الفصحى السليمة، بهدوء وبسرعة مريحة، مع وقفة قصيرة بعد كل جملة. اقرأ النص كما هو حرفيًا، ولا تضف أي كلمة، ولا تقرأ هذه التعليمات."
-    : "اقرأ النص التالي بصوت رجل مصري بالغ واضح، باللهجة المصرية الطبيعية كما يتكلم أهل مصر، بهدوء وبسرعة مريحة، مع وقفة قصيرة بعد كل جملة. اقرأ النص كما هو حرفيًا، ولا تضف أي كلمة، ولا تقرأ هذه التعليمات.";
+    ? `اقرأ النص التالي بصوت ${who}، بالعربية الفصحى السليمة، ${pace}. النص مشكّل جزئيًا لسلامة النطق فالتزم بالتشكيل. اقرأ النص كما هو حرفيًا، ولا تضف أي كلمة، ولا تقرأ هذه التعليمات.`
+    : `اقرأ النص التالي بصوت ${who}، باللهجة المصرية الطبيعية كما يتكلم أهل مصر، ${pace}. النص مشكّل جزئيًا لسلامة النطق فالتزم بالتشكيل. اقرأ النص كما هو حرفيًا، ولا تضف أي كلمة، ولا تقرأ هذه التعليمات.`;
   const models = (env("GEMINI_TTS_MODELS") ||
     "gemini-3.8-flash-lite-tts,gemini-3.8-flash-tts,gemini-3.1-flash-tts-preview,gemini-2.5-flash-preview-tts")
     .split(",")
@@ -130,6 +145,8 @@ async function handleTts(
           mimeType: audio.mimeType,
           model,
           voice,
+          persona: guide ? "guide" : "engineer",
+          speed,
         });
       }
       continue;

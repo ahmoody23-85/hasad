@@ -20,6 +20,7 @@ import 'core_enhancements.dart';
 import 'special_farms.dart';
 import 'local_completion.dart';
 import 'privacy_policy.dart';
+import 'tts_voice.dart';
 
 const green = Color(0xFF1B5E20);
 const deepGreen = Color(0xFF0D3B16);
@@ -249,10 +250,16 @@ Future<String> geminiGenerate(Map<String, dynamic> body) async {
 }
 
 
-/// صوت رجالي عالي الجودة من الخادم (Gemini TTS عبر gemini-proxy).
-/// ذكر في المصري والفصحى معًا. يرجع مسار ملف WAV جاهز للتشغيل،
-/// أو null عند أي فشل ليستخدم التطبيق صوت الجهاز بديلًا.
-Future<String?> cloudMaleVoiceFile(String text, String dialect) async {
+/// صوت عالي الجودة من الخادم (Gemini TTS عبر gemini-proxy) بالنبرة
+/// المختارة (مهندس زراعي ذكر افتراضيًا أو مرشدة زراعية) وسرعة القراءة.
+/// يرجع مسار ملف WAV جاهز للتشغيل، أو null عند أي فشل ليستخدم
+/// التطبيق صوت الجهاز بديلًا.
+Future<String?> cloudVoiceFile(
+  String text,
+  String dialect, {
+  VoicePersona persona = VoicePersona.engineer,
+  SpeechSpeed speed = SpeechSpeed.medium,
+}) async {
   try {
     final service = SupabaseService();
     var token = await service.accessToken();
@@ -273,6 +280,8 @@ Future<String?> cloudMaleVoiceFile(String text, String dialect) async {
               'mode': 'tts',
               'text': text,
               'dialect': dialect,
+              'persona': persona.id,
+              'speed': speed.id,
             }),
           )
           .timeout(const Duration(seconds: 45));
@@ -7482,6 +7491,8 @@ class _AdvisorState extends State<AdvisorPage> {
   bool voiceMode = true;
   bool speaking = false;
   String dialect = 'egyptian'; // egyptian | fusha
+  VoicePersona persona = VoicePersona.engineer;
+  SpeechSpeed speechSpeed = SpeechSpeed.medium;
   String? selectedVoiceName;
   List<Map<String, String>> deviceVoices = [];
   String? voiceMessage;
@@ -7511,19 +7522,25 @@ class _AdvisorState extends State<AdvisorPage> {
     if (!voiceMode && !force) return;
     try {
       if (mounted) setState(() => speaking = true);
-      final clean = simpleSpokenArabic(text);
-      // الصوت الأساسي: رجل عالي الجودة من الخادم، مصري أو فصحى.
+      // معالجة النص وتشكيله تلقائيًا قبل إرساله لمحرك الصوت.
+      final clean = addAutomaticTashkeel(simpleSpokenArabic(text));
+      // الصوت الأساسي عالي الجودة من الخادم بالنبرة والسرعة المختارتين.
       // صوت الجهاز بديل عند الفشل فقط، لا أساس.
-      final voiceFile = await cloudMaleVoiceFile(clean, dialect);
+      final voiceFile = await cloudVoiceFile(clean, dialect,
+          persona: persona, speed: speechSpeed);
       if (voiceFile != null) {
-        final played = await _ttsChannel
-            .invokeMethod<bool>('playFile', {'path': voiceFile})
+        final played = await _ttsChannel.invokeMethod<bool>('playFile', {
+          'path': voiceFile,
+          'rate': speechSpeed.rate,
+        })
             .timeout(const Duration(minutes: 3), onTimeout: () => false);
         if (played == true) return;
       }
       final ok = await _ttsChannel.invokeMethod<bool>('speak', {
         'text': clean,
         'dialect': dialect,
+        'persona': persona.id,
+        'rate': speechSpeed.rate,
         if (selectedVoiceName != null) 'voiceName': selectedVoiceName,
       });
       if (ok != true && mounted) {
@@ -7631,6 +7648,9 @@ class _AdvisorState extends State<AdvisorPage> {
   Future<void> _load() async {
     final prefs = await SharedPreferences.getInstance();
     dialect = prefs.getString('advisor_dialect') ?? 'egyptian';
+    persona = VoicePersona.fromId(prefs.getString('advisor_voice_persona'));
+    speechSpeed =
+        SpeechSpeed.fromId(prefs.getString('advisor_speech_speed'));
     selectedVoiceName = prefs.getString('advisor_voice_name');
     try {
       final raw = await _ttsChannel.invokeListMethod<dynamic>('listVoices');
@@ -7881,9 +7901,58 @@ class _AdvisorState extends State<AdvisorPage> {
               const SizedBox(height: 6),
               Text(
                 dialect == 'fusha'
-                    ? 'الرد بالفصحى السليمة وبصوت رجل عالي الجودة.'
-                    : 'الرد بالمصري السليم وبصوت رجل عالي الجودة.',
+                    ? 'الرد بالفصحى السليمة وبصوت عالي الجودة.'
+                    : 'الرد بالمصري السليم وبصوت عالي الجودة.',
                 style: const TextStyle(color: muted, fontSize: 13),
+              ),
+              const SizedBox(height: 10),
+              const Text('نبرة الصوت',
+                  style: TextStyle(fontWeight: FontWeight.bold)),
+              const SizedBox(height: 6),
+              SegmentedButton<VoicePersona>(
+                segments: const [
+                  ButtonSegment(
+                      value: VoicePersona.engineer,
+                      icon: Icon(Icons.engineering_outlined),
+                      label: Text('مهندس زراعي')),
+                  ButtonSegment(
+                      value: VoicePersona.guide,
+                      icon: Icon(Icons.support_agent_outlined),
+                      label: Text('مرشدة زراعية')),
+                ],
+                selected: {persona},
+                onSelectionChanged: (v) async {
+                  setState(() => persona = v.first);
+                  final prefs = await SharedPreferences.getInstance();
+                  await prefs.setString('advisor_voice_persona', persona.id);
+                  await _speak('أهلًا بيك في حصاد', force: true);
+                },
+              ),
+              const SizedBox(height: 10),
+              const Text('سرعة القراءة',
+                  style: TextStyle(fontWeight: FontWeight.bold)),
+              const SizedBox(height: 6),
+              SegmentedButton<SpeechSpeed>(
+                segments: const [
+                  ButtonSegment(
+                      value: SpeechSpeed.slow,
+                      icon: Icon(Icons.slow_motion_video_outlined),
+                      label: Text('بطيء')),
+                  ButtonSegment(
+                      value: SpeechSpeed.medium,
+                      icon: Icon(Icons.play_arrow_outlined),
+                      label: Text('متوسط')),
+                  ButtonSegment(
+                      value: SpeechSpeed.fast,
+                      icon: Icon(Icons.fast_forward_outlined),
+                      label: Text('سريع')),
+                ],
+                selected: {speechSpeed},
+                onSelectionChanged: (v) async {
+                  setState(() => speechSpeed = v.first);
+                  final prefs = await SharedPreferences.getInstance();
+                  await prefs.setString('advisor_speech_speed', speechSpeed.id);
+                },
               ),
               if (deviceVoices.isNotEmpty)
                 DropdownButtonFormField<String?>(
@@ -7892,7 +7961,7 @@ class _AdvisorState extends State<AdvisorPage> {
                       : null,
                   decoration: const InputDecoration(
                     labelText: 'صوت الجهاز (بديل عند تعذر الصوت عالي الجودة)',
-                    helperText: 'الأساسي صوت رجل عالي الجودة من الخادم',
+                    helperText: 'الأساسي صوت عالي الجودة من الخادم بالنبرة المختارة',
                   ),
                   items: [
                     const DropdownMenuItem<String?>(
