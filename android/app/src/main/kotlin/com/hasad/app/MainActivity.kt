@@ -9,6 +9,8 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.speech.tts.TextToSpeech
 import android.speech.tts.Voice
+import android.media.MediaPlayer
+import java.io.File
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -17,6 +19,17 @@ import java.util.Locale
 class MainActivity : FlutterActivity() {
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    private var player: MediaPlayer? = null
+    private var playResult: MethodChannel.Result? = null
+
+    private fun stopPlayer(complete: Boolean) {
+        try { player?.stop() } catch (_: Exception) {}
+        try { player?.release() } catch (_: Exception) {}
+        player = null
+        val pending = playResult
+        playResult = null
+        if (complete) pending?.success(false)
+    }
 
     private enum class VoiceGender {
         MALE,
@@ -283,8 +296,40 @@ class MainActivity : FlutterActivity() {
                             result.success(list)
                         }
                     }
+                    "playFile" -> {
+                        // تشغيل صوت الرجل عالي الجودة القادم من الخادم.
+                        val path = call.argument<String>("path").orEmpty()
+                        tts?.stop()
+                        stopPlayer(true)
+                        if (path.isBlank() || !File(path).exists()) {
+                            result.success(false)
+                        } else {
+                            try {
+                                val mp = MediaPlayer()
+                                player = mp
+                                playResult = result
+                                mp.setDataSource(path)
+                                mp.setOnCompletionListener {
+                                    val pending = playResult
+                                    playResult = null
+                                    try { mp.release() } catch (_: Exception) {}
+                                    if (player === mp) player = null
+                                    pending?.success(true)
+                                }
+                                mp.setOnErrorListener { _, _, _ ->
+                                    stopPlayer(true)
+                                    true
+                                }
+                                mp.prepare()
+                                mp.start()
+                            } catch (_: Exception) {
+                                stopPlayer(true)
+                            }
+                        }
+                    }
                     "stop" -> {
                         tts?.stop()
+                        stopPlayer(true)
                         result.success(true)
                     }
                     else -> result.notImplemented()
@@ -396,6 +441,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        stopPlayer(true)
         tts?.stop()
         tts?.shutdown()
         super.onDestroy()

@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:http/http.dart' as http;
+import 'package:path_provider/path_provider.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
@@ -245,6 +246,81 @@ Future<String> geminiGenerate(Map<String, dynamic> body) async {
   throw lastError ??
       GeminiException('خدمة الذكاء مشغولة دلوقتي. استنى شوية وجرّب تاني.',
           statusCode: 503);
+}
+
+
+/// صوت رجالي عالي الجودة من الخادم (Gemini TTS عبر gemini-proxy).
+/// ذكر في المصري والفصحى معًا. يرجع مسار ملف WAV جاهز للتشغيل،
+/// أو null عند أي فشل ليستخدم التطبيق صوت الجهاز بديلًا.
+Future<String?> cloudMaleVoiceFile(String text, String dialect) async {
+  try {
+    final service = SupabaseService();
+    var token = await service.accessToken();
+    token ??= await service.anonymousToken();
+    final guestId = await service.guestId();
+    var bearer = (token != null && token.isNotEmpty) ? token : supabaseAnonKey;
+    for (var attempt = 0; attempt < 2; attempt++) {
+      final response = await http
+          .post(
+            Uri.parse(aiProxyUrl.trim()),
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer $bearer',
+              'x-hasad-guest-id': guestId,
+              if (supabaseAnonKey.isNotEmpty) 'apikey': supabaseAnonKey,
+            },
+            body: jsonEncode({
+              'mode': 'tts',
+              'text': text,
+              'dialect': dialect,
+            }),
+          )
+          .timeout(const Duration(seconds: 45));
+      if (response.statusCode == 401 && bearer != supabaseAnonKey) {
+        bearer = supabaseAnonKey;
+        continue;
+      }
+      if (response.statusCode != 200) return null;
+      final decoded = jsonDecode(response.body);
+      if (decoded is! Map<String, dynamic>) return null;
+      final audio64 = decoded['audioBase64']?.toString() ?? '';
+      if (audio64.isEmpty) return null;
+      final pcm = base64Decode(audio64);
+      if (pcm.length < 1000) return null;
+      final dir = await getTemporaryDirectory();
+      final file = File(
+          '${dir.path}/hasad_voice_${DateTime.now().millisecondsSinceEpoch}.wav');
+      await file.writeAsBytes(_wavFromPcm24k(pcm), flush: true);
+      return file.path;
+    }
+    return null;
+  } catch (_) {
+    return null;
+  }
+}
+
+/// يلف صوت PCM الخام (24kHz أحادي 16 بت) بترويسة WAV للتشغيل.
+List<int> _wavFromPcm24k(List<int> pcm) {
+  const sampleRate = 24000;
+  final dataSize = pcm.length;
+  final header = <int>[];
+  void ascii(String v) => header.addAll(v.codeUnits);
+  void u32(int v) =>
+      header.addAll([v & 255, (v >> 8) & 255, (v >> 16) & 255, (v >> 24) & 255]);
+  void u16(int v) => header.addAll([v & 255, (v >> 8) & 255]);
+  ascii('RIFF');
+  u32(36 + dataSize);
+  ascii('WAVEfmt ');
+  u32(16);
+  u16(1);
+  u16(1);
+  u32(sampleRate);
+  u32(sampleRate * 2);
+  u16(2);
+  u16(16);
+  ascii('data');
+  u32(dataSize);
+  return [...header, ...pcm];
 }
 
 const supabaseUrl = String.fromEnvironment(
@@ -7430,6 +7506,15 @@ class _AdvisorState extends State<AdvisorPage> {
     try {
       if (mounted) setState(() => speaking = true);
       final clean = simpleSpokenArabic(text);
+      // الصوت الأساسي: رجل عالي الجودة من الخادم، مصري أو فصحى.
+      // صوت الجهاز بديل عند الفشل فقط، لا أساس.
+      final voiceFile = await cloudMaleVoiceFile(clean, dialect);
+      if (voiceFile != null) {
+        final played = await _ttsChannel
+            .invokeMethod<bool>('playFile', {'path': voiceFile})
+            .timeout(const Duration(minutes: 3), onTimeout: () => false);
+        if (played == true) return;
+      }
       final ok = await _ttsChannel.invokeMethod<bool>('speak', {
         'text': clean,
         'dialect': dialect,
@@ -7611,12 +7696,13 @@ class _AdvisorState extends State<AdvisorPage> {
     }
     try {
       final answer = await geminiGenerate({
+        'generationConfig': {'temperature': 0.35, 'maxOutputTokens': 420},
         'systemInstruction': {
           'parts': [
             {
               'text': dialect == 'fusha'
-                  ? 'أنت طبيب حقل. رد بالعربية الفصحى البسيطة الواضحة. ممنوع الإنجليزي. ممنوع العناوين والجداول. الرد من جملتين إلى أربع جمل قصيرة. كل جملة فكرة واحدة أو خطوة واحدة. ابدأ بأهم إجراء. ثلاث خطوات كحد أقصى. إذا نقصت المعلومة اسأل سؤالًا واحدًا. إذا كانت الصورة ستوضح المشكلة اطلب صورة قريبة للجزء المصاب وصورة لظهر الورقة. لا تذكر جرعة مبيد محددة. عند الخطر أو عدم التأكد انصح بمراجعة مهندس زراعي قريب.'
-                  : 'أنت طبيب حقل مصري. بتكلم مزارع بسيط في الغيط. رد بالمصري السهل جدًا. استخدم كلمات المزارع يعرفها. ممنوع الإنجليزي. ممنوع الفصحى الصعبة. ممنوع العناوين والجداول. الرد كله من جملتين لأربع جمل قصيرة. كل جملة فيها فكرة واحدة أو خطوة واحدة. كل جملة لا تزيد عن اثنتي عشرة كلمة. ابدأ بأهم حاجة يعملها. لو محتاج خطوات، قول ثلاث خطوات بالكتير. لو المعلومة ناقصة، اسأل سؤال واحد بس. لو الصورة هتوضح المشكلة، اطلب صورة قريبة للجزء التعبان. واطلب صورة لضهر الورقة كمان. لو فيه اسم مرض صعب، قوله مرة واحدة. وبعده اشرح شكله بكلمات سهلة. ما تقولش جرعة مبيد محددة. لو الخطر كبير أو أنت مش متأكد، قول له يراجع مهندس زراعي قريب منه.',
+                  ? 'أنت طبيب حقل يخاطب مزارعًا بسيطًا. رد بالعربية الفصحى السليمة المبسطة فقط، بلا أي كلمة عامية وبلا إنجليزية. جمل قصيرة كاملة المعنى، كل جملة فكرة واحدة، والرد كله من ثلاث إلى خمس جمل. ابدأ بجملة تطمئن المزارع وتشرح المشكلة ببساطة، ثم خطوات عملية مرقمة بحد أقصى ثلاث خطوات، كل خطوة فعل واحد واضح. ممنوع العناوين والجداول والمصطلحات الصعبة؛ وإن ذكرت اسم مرض صعب فاشرح شكله بعدها بكلمات سهلة. لا تذكر جرعة مبيد محددة أبدًا. إذا نقصت معلومة مهمة فاسأل سؤالًا واحدًا فقط في آخر الرد. إذا كانت الصورة ستوضح المشكلة فاطلب صورة قريبة للجزء المصاب وصورة لظهر الورقة. عند الخطر أو عدم التأكد انصح بمراجعة مهندس زراعي قريب. مثال جيد: «اصفرار الأوراق السفلية غالبًا سببه نقص النيتروجين أو زيادة الماء. أولًا، أوقف الري يومين حتى تجف التربة قليلًا. ثانيًا، أضف سمادًا آزوتيًا بالكمية المعتادة لأرضك. هل الاصفرار في الأوراق القديمة فقط أم وصل إلى الأوراق الجديدة؟»'
+                  : 'أنت طبيب حقل مصري بتكلم مزارع بسيط في الغيط. رد بالمصري السليم الطبيعي فقط، زي ما بيتكلم أهل مصر بالظبط، من غير فصحى ومن غير إنجليزي ومن غير كلام مترجم ركيك. ممنوع كلمات الفصحى زي: يجب، ينبغي، قم بـ، حيث إن، بالإضافة إلى، يتم، سوف، لقد، إذًا. استخدم كلمات المزارع: الزرع، الورق، المية، الأرض، الغيط، الدودة، الاصفرار، اسقي، عطّش، رش، شيّل، بص على ضهر الورقة. جمل قصيرة كاملة، كل جملة فكرة واحدة، والرد كله من ثلاث لخمس جمل. ابدأ بجملة تطمّنه وتقوله المشكلة ببساطة، وبعدها خطوات عملية بالكتير ثلاث خطوات، كل خطوة فعل واحد واضح. ممنوع العناوين والجداول. لو قلت اسم مرض صعب، قوله مرة واحدة وبعده اشرح شكله بكلمات سهلة. ما تقولش جرعة مبيد محددة أبدًا. لو ناقصة معلومة مهمة اسأل سؤال واحد بس في آخر الرد. لو الصورة هتوضح المشكلة اطلب صورة قريبة للجزء التعبان وصورة لضهر الورقة. لو الخطر كبير أو مش متأكد قوله يراجع مهندس زراعي قريب منه. مثال جيد: «الاصفرار اللي في الورق اللي تحت ده غالبًا من نقص الآزوت أو كتر المية. أول حاجة وقّف الري يومين لحد ما الأرض تنشف شوية. وبعدها حط سماد آزوتي بالكمية اللي متعود عليها في أرضك. الاصفرار في الورق القديم بس ولا وصل للورق الجديد؟» ومثال وحش ممنوع زيه: «يجب عليك القيام بإيقاف الري حيث إن ذلك يساعد على تحسين حالة النبات».',
             },
           ],
         },
@@ -7789,8 +7875,8 @@ class _AdvisorState extends State<AdvisorPage> {
               const SizedBox(height: 6),
               Text(
                 dialect == 'fusha'
-                    ? 'الرد بالفصحى البسيطة وبصوت رجل إن وجد على الجهاز.'
-                    : 'الرد بالمصري وبصوت رجل إن وجد على الجهاز.',
+                    ? 'الرد بالفصحى السليمة وبصوت رجل عالي الجودة.'
+                    : 'الرد بالمصري السليم وبصوت رجل عالي الجودة.',
                 style: const TextStyle(color: muted, fontSize: 13),
               ),
               if (deviceVoices.isNotEmpty)
@@ -7799,12 +7885,12 @@ class _AdvisorState extends State<AdvisorPage> {
                       ? selectedVoiceName
                       : null,
                   decoration: const InputDecoration(
-                    labelText: 'صوت الجهاز',
-                    helperText: 'الافتراضي: صوت رجل عربي إن وجد',
+                    labelText: 'صوت الجهاز (بديل عند تعذر الصوت عالي الجودة)',
+                    helperText: 'الأساسي صوت رجل عالي الجودة من الخادم',
                   ),
                   items: [
                     const DropdownMenuItem<String?>(
-                        value: null, child: Text('تلقائي (رجل إن وجد)')),
+                        value: null, child: Text('تلقائي')),
                     for (final v in deviceVoices)
                       DropdownMenuItem<String?>(
                           value: v['name'], child: Text(v['label']!)),

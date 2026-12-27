@@ -47,6 +47,106 @@ function guestRateLimit(req: Request): void {
   if (guestHits.size > 5000) guestHits.clear();
 }
 
+
+// صوت رجالي عالي الجودة عبر Gemini TTS بالمفتاح الحالي على الخادم.
+// ذكر في المصري والفصحى معًا، بصوتين مختلفين حتى يغيّر الاختيار الصوت فعلًا.
+function extractAudio(data: Record<string, unknown>): { data: string; mimeType: string } | null {
+  const candidates = data.candidates;
+  if (!Array.isArray(candidates) || !candidates.length) return null;
+  const content = (candidates[0] as Record<string, unknown>).content as
+    | Record<string, unknown>
+    | undefined;
+  const parts = content?.parts;
+  if (!Array.isArray(parts)) return null;
+  for (const part of parts) {
+    const inline = (part as Record<string, unknown>).inlineData as
+      | Record<string, unknown>
+      | undefined;
+    const audio = typeof inline?.data === "string" ? inline.data : "";
+    if (audio) {
+      return {
+        data: audio,
+        mimeType: typeof inline?.mimeType === "string"
+          ? inline.mimeType
+          : "audio/L16;codec=pcm;rate=24000",
+      };
+    }
+  }
+  return null;
+}
+
+async function handleTts(
+  key: string,
+  body: Record<string, unknown>,
+): Promise<Response> {
+  const text = cleanText(body.text, 1200);
+  if (!text) {
+    throw new HttpError(400, "invalid_request", "نص النطق فارغ.");
+  }
+  const fusha = body.dialect === "fusha";
+  // Charon وOrus صوتان رجاليان في أصوات Gemini الجاهزة.
+  const voice = fusha ? "Orus" : "Charon";
+  const direction = fusha
+    ? "اقرأ النص التالي بصوت رجل بالغ واضح، بالعربية الفصحى السليمة، بهدوء وبسرعة مريحة، مع وقفة قصيرة بعد كل جملة. اقرأ النص كما هو حرفيًا، ولا تضف أي كلمة، ولا تقرأ هذه التعليمات."
+    : "اقرأ النص التالي بصوت رجل مصري بالغ واضح، باللهجة المصرية الطبيعية كما يتكلم أهل مصر، بهدوء وبسرعة مريحة، مع وقفة قصيرة بعد كل جملة. اقرأ النص كما هو حرفيًا، ولا تضف أي كلمة، ولا تقرأ هذه التعليمات.";
+  const models = (env("GEMINI_TTS_MODELS") ||
+    "gemini-3.1-flash-tts-preview,gemini-2.5-flash-preview-tts,gemini-2.5-pro-preview-tts")
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .slice(0, 4);
+  let lastStatus = 0;
+  for (const model of models) {
+    const response = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${
+        encodeURIComponent(model)
+      }:generateContent`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": key,
+        },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: `${direction}\n\nالنص:\n${text}` }] }],
+          generationConfig: {
+            responseModalities: ["AUDIO"],
+            speechConfig: {
+              voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } },
+            },
+          },
+        }),
+        signal: AbortSignal.timeout(60_000),
+      },
+    );
+    lastStatus = response.status;
+    if (response.ok) {
+      const data = await response.json() as Record<string, unknown>;
+      const audio = extractAudio(data);
+      if (audio) {
+        return json({
+          ok: true,
+          audioBase64: audio.data,
+          mimeType: audio.mimeType,
+          model,
+          voice,
+        });
+      }
+      continue;
+    }
+    if (![400, 404, 429, 500, 503].includes(response.status)) break;
+    if (response.status === 429 || response.status === 503) {
+      await new Promise((r) => setTimeout(r, 800));
+    }
+  }
+  console.error("gemini-proxy tts failed", { lastStatus });
+  return fail(
+    lastStatus === 429 ? 429 : 502,
+    lastStatus === 429 ? "ai_rate_limited" : "tts_unavailable",
+    "الصوت عالي الجودة مش متاح دلوقتي.",
+  );
+}
+
 serve(async (req) => {
   const user = await optionalUser(req);
   const isGuest = !user || user.is_anonymous === true;
@@ -72,6 +172,7 @@ serve(async (req) => {
     );
   }
   const body = await readJson(req, 12_000_000);
+  if (body.mode === "tts") return handleTts(key, body);
   const request = body.request;
   if (!request || typeof request !== "object" || Array.isArray(request)) {
     throw new HttpError(400, "invalid_request", "طلب الذكاء غير صالح.");
