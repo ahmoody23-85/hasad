@@ -7496,6 +7496,3069 @@ class _AdvisorState extends State<AdvisorPage> {
   String? selectedVoiceName;
   List<Map<String, String>> deviceVoices = [];
   String? voiceMessage;
+  // تجهيز الميكروفون مرة واحدة وحفظ اللغة، حتى لا يتهنج الزر كل مرة.
+  bool _speechReady = false;
+  String? _localeId;
+  DateTime _lastPartialAt = DateTime.fromMillisecondsSinceEpoch(0);
+  List<Map<String, String>> messages = [
+    {
+      'role': 'advisor',
+      'text':
+          'أهلًا بيك في حصاد. دوس على الميكروفون. قولّي شايف إيه في الزرع. وأنا هرد عليك بكلام بسيط.',
+    },
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    question.dispose();
+    _speech.cancel();
+    _ttsChannel.invokeMethod('stop');
+    super.dispose();
+  }
+
+  Future<void> _speak(String text, {bool force = false}) async {
+    if (!voiceMode && !force) return;
+    try {
+      if (mounted) setState(() => speaking = true);
+      // معالجة النص وتشكيله تلقائيًا قبل إرساله لمحرك الصوت.
+      final clean = addAutomaticTashkeel(simpleSpokenArabic(text));
+      // الصوت الأساسي عالي الجودة من الخادم بالنبرة والسرعة المختارتين.
+      // صوت الجهاز بديل عند الفشل فقط، لا أساس.
+      final voiceFile = await cloudVoiceFile(clean, dialect,
+          persona: persona, speed: speechSpeed);
+      if (voiceFile != null) {
+        final played = await _ttsChannel.invokeMethod<bool>('playFile', {
+          'path': voiceFile,
+          'rate': speechSpeed.rate,
+        })
+            .timeout(const Duration(minutes: 3), onTimeout: () => false);
+        if (played == true) return;
+      }
+      final ok = await _ttsChannel.invokeMethod<bool>('speak', {
+        'text': clean,
+        'dialect': dialect,
+        'persona': persona.id,
+        'rate': speechSpeed.rate,
+        if (selectedVoiceName != null) 'voiceName': selectedVoiceName,
+      });
+      if (ok != true && mounted) {
+        setState(() => voiceMessage =
+            'الصوت مش شغال على الموبايل ده. الرد مكتوب قدامك. فعّل الصوت العربي من إعدادات الموبايل.');
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(
+            () => voiceMessage = 'الصوت مش متاح دلوقتي. الرد مكتوب قدامك.');
+      }
+    } finally {
+      if (mounted) setState(() => speaking = false);
+    }
+  }
+
+  Future<void> _toggleListen() async {
+    if (listening) {
+      await _speech.stop();
+      if (mounted) setState(() => listening = false);
+      return;
+    }
+    // رد فوري على الزر قبل أي انتظار، حتى لا تبدو الصفحة مهنجة.
+    setState(() {
+      listening = true;
+      voiceMessage = 'لحظة، بنجهز الميكروفون...';
+    });
+    // إيقاف الصوت من غير انتظار يعطل بدء الاستماع.
+    _ttsChannel.invokeMethod('stop').catchError((_) => null);
+    try {
+      if (!_speechReady) {
+        _speechReady = await _speech.initialize(
+          onError: (e) {
+            if (mounted) {
+              setState(() {
+                listening = false;
+                voiceMessage =
+                    'ما سمعتش كلام واضح. قرّب الموبايل منك. واتكلم تاني. أو اكتب سؤالك تحت.';
+              });
+            }
+          },
+          onStatus: (status) {
+            if ((status == 'done' || status == 'notListening') && mounted) {
+              setState(() => listening = false);
+            }
+          },
+        );
+      }
+    } catch (_) {
+      _speechReady = false;
+    }
+    if (!_speechReady) {
+      if (mounted) {
+        setState(() {
+          listening = false;
+          voiceMessage =
+              'اسمح لحصاد يستخدم الميكروفون. لو رفضت قبل كده، فعّله من إعدادات التطبيق. أو اكتب سؤالك تحت.';
+        });
+      }
+      return;
+    }
+    if (_localeId == null) {
+      try {
+        final locales = await _speech.locales().timeout(
+              const Duration(seconds: 3),
+            );
+        String normalize(String id) => id.replaceAll('-', '_').toLowerCase();
+        for (final l in locales) {
+          if (normalize(l.localeId).startsWith('ar_eg')) {
+            _localeId = l.localeId;
+            break;
+          }
+        }
+        _localeId ??= locales
+            .where((l) => normalize(l.localeId).startsWith('ar'))
+            .map((l) => l.localeId)
+            .firstOrNull;
+      } catch (_) {}
+    }
+    final localeId = _localeId;
+    if (localeId == null) {
+      if (mounted) {
+        setState(() {
+          listening = false;
+          voiceMessage =
+              'العربي مش موجود في خدمة الصوت على الموبايل ده. نزّل اللغة العربية من إعدادات الصوت. أو اكتب سؤالك تحت.';
+        });
+      }
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      listening = true;
+      voiceMessage =
+          localeId.replaceAll('-', '_').toLowerCase().startsWith('ar_eg')
+              ? 'بسمعك بالمصري. اتكلم براحتك.'
+              : 'المصري مش متاح. بسمعك بأقرب عربي موجود.';
+    });
+    await _speech.listen(
+      listenOptions: stt.SpeechListenOptions(
+        localeId: localeId,
+        listenMode: stt.ListenMode.dictation,
+        partialResults: true,
+        cancelOnError: true,
+        listenFor: const Duration(seconds: 60),
+        pauseFor: const Duration(seconds: 8),
+      ),
+      onResult: (result) {
+        final words = result.recognizedWords.trim();
+        if (words.isEmpty) return;
+        if (result.finalResult) {
+          question.text = words;
+          if (mounted) setState(() => listening = false);
+          ask(words);
+          return;
+        }
+        // تخفيف تحديثات النتائج الجزئية حتى لا تثقل الصفحة أثناء الكلام.
+        final now = DateTime.now();
+        if (now.difference(_lastPartialAt).inMilliseconds < 350) return;
+        _lastPartialAt = now;
+        if (question.text != words) question.text = words;
+      },
+    );
+  }
+
+  Future<void> _load() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
+    setState(() {
+      farms = prefs.getStringList('farms') ?? [];
+      tasks = prefs.getStringList('tasks') ?? [];
+      scans = prefs.getStringList('scans') ?? [];
+      schedules = prefs.getStringList('schedules') ?? [];
+      history = prefs.getStringList('history_events') ?? [];
+    });
+  }
+
+  Future<void> _addItem({
+    required String title,
+    required String hint,
+    required String key,
+    required String eventType,
+  }) async {
+    final controller = TextEditingController();
+    final value = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(title),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          decoration: InputDecoration(hintText: hint),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('إلغاء'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(controller.text.trim()),
+            child: const Text('حفظ'),
+          ),
+        ],
+      ),
+    );
+    if (value == null || value.isEmpty) return;
+    final prefs = await SharedPreferences.getInstance();
+    final current = prefs.getStringList(key) ?? [];
+    await prefs.setStringList(key, [value, ...current].take(50).toList());
+    await addHistoryEvent(eventType, title, value);
+    await _load();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return RefreshIndicator(
+      onRefresh: _load,
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
+        children: [
+          SegmentedButton<int>(
+            showSelectedIcon: false,
+            segments: const [
+              ButtonSegment(
+                  value: 0,
+                  icon: Icon(Icons.agriculture),
+                  label: Text('مزرعتي')),
+              ButtonSegment(
+                  value: 1, icon: Icon(Icons.task_alt), label: Text('المهام')),
+              ButtonSegment(
+                  value: 2, icon: Icon(Icons.history), label: Text('السجل')),
+            ],
+            selected: {tab},
+            onSelectionChanged: (values) => setState(() => tab = values.first),
+          ),
+          const SizedBox(height: 20),
+          if (tab == 0) ..._farmTab(),
+          if (tab == 1) ..._tasksTab(),
+          if (tab == 2) ..._historyTab(),
+        ],
+      ),
+    );
+  }
+
+  List<Widget> _farmTab() {
+    return [
+      Row(
+        children: [
+          const Expanded(child: SectionTitle('مزارعي ومحاصيلي')),
+          FilledButton.icon(
+            onPressed: () => _addItem(
+              title: 'إضافة مزرعة أو محصول',
+              hint: 'مثال: أرض ملوي — بنجر السكر — 2 فدان',
+              key: 'farms',
+              eventType: 'farm',
+            ),
+            icon: const Icon(Icons.add),
+            label: const Text('إضافة'),
+          ),
+        ],
+      ),
+      if (farms.isEmpty)
+        _EmptyAction(
+          icon: Icons.agriculture_outlined,
+          title: 'مزرعتك فارغة بعد',
+          body:
+              'أضف أول مزرعة أو محصول، وتابع الري والتسميد والفحص والحصاد من مكان واحد.',
+          button: 'أضف أول محصول',
+          onTap: () => _addItem(
+            title: 'إضافة مزرعة أو محصول',
+            hint: 'مثال: أرض ملوي — بنجر السكر — 2 فدان',
+            key: 'farms',
+            eventType: 'farm',
+          ),
+        )
+      else
+        for (final farm in farms)
+          Card(
+            child: ListTile(
+              leading: const CircleAvatar(
+                backgroundColor: Color(0xFFEAF5EA),
+                child: Icon(Icons.eco, color: green),
+              ),
+              title: Text(farm,
+                  style: const TextStyle(fontWeight: FontWeight.w800)),
+              subtitle:
+                  const Text('محفوظ على هذا الجهاز حتى تفعيل الحساب السحابي'),
+            ),
+          ),
+      const SizedBox(height: 18),
+      Row(
+        children: [
+          Expanded(
+            child: OutlinedButton.icon(
+              onPressed: widget.onScan,
+              icon: const Icon(Icons.camera_alt),
+              label: const Text('فحص نبات'),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: OutlinedButton.icon(
+              onPressed: widget.onCalculator,
+              icon: const Icon(Icons.water_drop_outlined),
+              label: const Text('حاسبة الري'),
+            ),
+          ),
+        ],
+      ),
+    ];
+  }
+
+  List<Widget> _tasksTab() {
+    return [
+      Row(
+        children: [
+          const Expanded(child: SectionTitle('مهام قادمة')),
+          FilledButton.icon(
+            onPressed: () => _addItem(
+              title: 'إضافة مهمة',
+              hint: 'مثال: ري البنجر صباح الخميس',
+              key: 'tasks',
+              eventType: 'task',
+            ),
+            icon: const Icon(Icons.add),
+            label: const Text('مهمة'),
+          ),
+        ],
+      ),
+      if (tasks.isEmpty)
+        const _EmptyCard(text: 'لا توجد مهام محفوظة بعد.')
+      else
+        for (final entry in tasks.asMap().entries)
+          Card(
+            child: CheckboxListTile(
+              value: false,
+              onChanged: (_) async {
+                final prefs = await SharedPreferences.getInstance();
+                final updated = [...tasks]..removeAt(entry.key);
+                await prefs.setStringList('tasks', updated);
+                await addHistoryEvent('task_done', 'إتمام مهمة', entry.value);
+                await _load();
+              },
+              title: Text(entry.value),
+              subtitle: const Text('اضغط عند إتمام المهمة لحفظها في السجل'),
+            ),
+          ),
+    ];
+  }
+
+  List<Widget> _historyTab() {
+    final events = <Map<String, dynamic>>[];
+    for (final raw in history) {
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map<String, dynamic>) events.add(decoded);
+      } catch (_) {
+        events.add({'title': 'حدث محفوظ', 'description': raw, 'date': ''});
+      }
+    }
+    return [
+      const SectionTitle(
+        'سجلّي الزراعي',
+        subtitle:
+            'محاصيلك ومواعيد الري والعزيق والتسميد والمكافحة والحصاد، مع تذكير بالعمليات القادمة والمتأخرة',
+      ),
+      FilledButton.icon(
+        onPressed: () => Navigator.of(context).push(
+          MaterialPageRoute<void>(builder: (_) => const FarmLogPage()),
+        ),
+        icon: const Icon(Icons.event_note_outlined),
+        label: const Text('افتح سجلّي الزراعي وجدول العمليات'),
+      ),
+      const SizedBox(height: 16),
+      if (events.isEmpty && scans.isEmpty && schedules.isEmpty)
+        const _EmptyCard(
+            text: 'لا يوجد تاريخ محفوظ بعد. ابدأ بفحص نبات أو حساب جدول ري.'),
+      for (final event in events)
+        _HistoryTile(
+          icon: Icons.timeline,
+          title: event['title']?.toString() ?? 'حدث',
+          body: event['description']?.toString() ?? '',
+          date: formatDate(event['date']?.toString()),
+        ),
+      for (final scan in scans)
+        _HistoryTile(
+          icon: Icons.center_focus_strong,
+          title: 'فحص نبات',
+          body: scan,
+          date: '',
+        ),
+      for (final schedule in schedules)
+        _HistoryTile(
+          icon: Icons.water_drop_outlined,
+          title: 'جدول ري وتسميد',
+          body: schedule,
+          date: '',
+        ),
+    ];
+  }
+}
+
+class _EmptyAction extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String body;
+  final String button;
+  final VoidCallback onTap;
+
+  const _EmptyAction({
+    required this.icon,
+    required this.title,
+    required this.body,
+    required this.button,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          children: [
+            CircleAvatar(
+              radius: 42,
+              backgroundColor: const Color(0xFFEAF5EA),
+              child: Icon(icon, color: green, size: 44),
+            ),
+            const SizedBox(height: 14),
+            Text(title,
+                style:
+                    const TextStyle(fontSize: 20, fontWeight: FontWeight.w900)),
+            const SizedBox(height: 7),
+            Text(body,
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: muted, height: 1.6)),
+            const SizedBox(height: 16),
+            FilledButton(onPressed: onTap, child: Text(button)),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _HistoryTile extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String body;
+  final String date;
+
+  const _HistoryTile({
+    required this.icon,
+    required this.title,
+    required this.body,
+    required this.date,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      child: ListTile(
+        leading: CircleAvatar(
+          backgroundColor: const Color(0xFFFFF4D6),
+          child: Icon(icon, color: const Color(0xFF9A7418)),
+        ),
+        title: Text(title, style: const TextStyle(fontWeight: FontWeight.w800)),
+        subtitle: Text(date.isEmpty ? body : '$body\n$date'),
+        isThreeLine: date.isNotEmpty,
+      ),
+    );
+  }
+}
+
+class HistoryPage extends StatelessWidget {
+  const HistoryPage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('سجلّي الزراعي')),
+      body: FarmPage(
+        initialTab: 2,
+        onScan: () => Navigator.of(context).pop(),
+        onCalculator: () => Navigator.of(context).push(
+          MaterialPageRoute<void>(builder: (_) => const CalculatorPage()),
+        ),
+      ),
+    );
+  }
+}
+
+class FarmLogPage extends StatefulWidget {
+  final String? initialPlant;
+  const FarmLogPage({super.key, this.initialPlant});
+
+  @override
+  State<FarmLogPage> createState() => _FarmLogPageState();
+}
+
+class _FarmLogPageState extends State<FarmLogPage> {
+  List<Map<String, dynamic>> crops = [];
+  String selectedPlant = 'بنجر السكر';
+  String unit = 'فدان';
+  DateTime plantingDate = DateTime.now();
+  final areaController = TextEditingController(text: '1');
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.initialPlant != null &&
+        plantLibrary.any((p) => p.name == widget.initialPlant)) {
+      selectedPlant = widget.initialPlant!;
+    }
+    _load();
+  }
+
+  @override
+  void dispose() {
+    areaController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getStringList('farm_log_crops') ?? [];
+    if (!mounted) return;
+    setState(() {
+      crops = raw
+          .map((item) {
+            try {
+              final decoded = jsonDecode(item);
+              return decoded is Map<String, dynamic>
+                  ? decoded
+                  : <String, dynamic>{};
+            } catch (_) {
+              return <String, dynamic>{};
+            }
+          })
+          .where((item) => item.isNotEmpty)
+          .toList();
+    });
+  }
+
+  Future<void> _save() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList('farm_log_crops', crops.map(jsonEncode).toList());
+    await HasadNotifications.requestPermission();
+    await HasadNotifications.scheduleFarmReminders();
+  }
+
+  int _durationDays(PlantInfo plant) {
+    const known = <String, int>{
+      'قصب السكر': 360,
+      'بنجر السكر': 210,
+      'القمح': 150,
+      'الذرة الشامية': 120,
+      'البرسيم': 180,
+      'القطن': 210,
+      'الأرز': 150,
+      'الفول البلدي': 150,
+      'الطماطم': 140,
+      'البطاطس': 120,
+      'البصل': 150,
+      'الثوم': 180,
+      'الخيار': 80,
+      'الكوسة': 70,
+      'الباذنجان': 160,
+      'الفلفل': 160,
+      'الفراولة': 180,
+    };
+    if (known.containsKey(plant.name)) return known[plant.name]!;
+    switch (plant.category) {
+      case 'فواكه':
+        return 365;
+      case 'نباتات زينة':
+        return 180;
+      case 'خضر':
+        return 100;
+      case 'أعشاب عطرية وطبية':
+        return 100;
+      default:
+        return 150;
+    }
+  }
+
+  int _irrigationInterval(PlantInfo plant) {
+    switch (plant.category) {
+      case 'خضر':
+      case 'أعشاب عطرية وطبية':
+        return 6;
+      case 'نباتات زينة':
+        return 7;
+      case 'فواكه':
+        return 14;
+      default:
+        return 12;
+    }
+  }
+
+  List<Map<String, dynamic>> _generateOps(PlantInfo plant, DateTime start) {
+    final duration = _durationDays(plant);
+    final ops = <Map<String, dynamic>>[];
+    var seq = 0;
+    void add(String type, String title, int dayOffset) {
+      if (dayOffset < 0 || dayOffset > duration) return;
+      ops.add({
+        'id': '${DateTime.now().microsecondsSinceEpoch}-${seq++}',
+        'type': type,
+        'title': title,
+        'date': start.add(Duration(days: dayOffset)).toIso8601String(),
+        'done': false,
+      });
+    }
+
+    final interval = _irrigationInterval(plant);
+    for (var day = interval; day < duration; day += interval) {
+      add('ري', 'ري ${plant.name}', day);
+    }
+    if (plant.category == 'فواكه' || plant.category == 'نباتات زينة') {
+      add('تقليم', 'تقليم وتنظيف ${plant.name}', 30);
+      add('تقليم', 'تقليم خفيف وتهوية ${plant.name}', duration ~/ 2);
+    } else {
+      add('عزيق', 'عزيق ومكافحة حشائش ${plant.name}', 20);
+      add('عزيق', 'عزيق ثانٍ وخربشة سطح التربة', 45);
+      if (duration > 140) add('عزيق', 'عزيق ومراجعة الحشائش', 80);
+    }
+    add('تسميد', 'دفعة تسميد أولى حسب تحليل التربة', 15);
+    add('تسميد', 'دفعة تسميد ثانية حسب مرحلة النمو', 40);
+    if (duration > 110) {
+      add('تسميد', 'دفعة تسميد قبل الإزهار أو تكوين الثمار', 70);
+    }
+    if (duration > 200) {
+      add('تسميد', 'مراجعة التسميد في منتصف الموسم', duration ~/ 2);
+    }
+    add('مكافحة', 'فحص الآفات والأمراض ومكافحة عند الحاجة', 25);
+    add('مكافحة', 'فحص دوري لظهر الورقة والثمار', 55);
+    if (duration > 120) {
+      add('مكافحة', 'فحص دوري قبل النضج', duration - 30);
+    }
+    add(
+        'حصاد',
+        plant.category == 'نباتات زينة'
+            ? 'مراجعة الإزهار والتقليم الموسمي'
+            : 'حصاد ${plant.name} عند اكتمال علامات النضج',
+        duration);
+    ops.sort((a, b) => (a['date'] as String).compareTo(b['date'] as String));
+    return ops;
+  }
+
+  Future<void> _addCrop() async {
+    final areaText =
+        normalizeDigits(areaController.text).trim().replaceAll(',', '.');
+    final areaValue = double.tryParse(areaText);
+    if (areaValue == null || areaValue <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('اكتب مساحة صحيحة أكبر من صفر.')),
+      );
+      return;
+    }
+    final plant = plantLibrary.firstWhere((p) => p.name == selectedPlant);
+    final crop = <String, dynamic>{
+      'id': DateTime.now().microsecondsSinceEpoch.toString(),
+      'plant': plant.name,
+      'category': plant.category,
+      'area': areaText,
+      'unit': unit,
+      'plantingDate': plantingDate.toIso8601String(),
+      'ops': _generateOps(plant, plantingDate),
+    };
+    setState(() => crops = [crop, ...crops]);
+    await _save();
+    await addHistoryEvent('farm_log', 'إضافة ${plant.name} إلى سجلّي الزراعي',
+        'زراعة ${formatDate(plantingDate.toIso8601String())} — ${crop['area']} $unit');
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+            content: Text(
+                'أُضيف ${plant.name} وتولّد جدول عملياته. المواعيد إرشادية وقابلة للتعديل.')),
+      );
+    }
+  }
+
+  List<Map<String, dynamic>> _opsOf(Map<String, dynamic> crop) {
+    final raw = crop['ops'];
+    if (raw is! List) return [];
+    return raw
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList()
+      ..sort((a, b) =>
+          (a['date']?.toString() ?? '').compareTo(b['date']?.toString() ?? ''));
+  }
+
+  String _relativeDay(DateTime date) {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final target = DateTime(date.year, date.month, date.day);
+    final diff = target.difference(today).inDays;
+    if (diff == 0) return 'اليوم';
+    if (diff == 1) return 'غدًا';
+    if (diff > 1) return 'بعد $diff يوم';
+    if (diff == -1) return 'متأخرة منذ يوم';
+    return 'متأخرة منذ ${-diff} يوم';
+  }
+
+  Future<void> _editOpDate(
+      Map<String, dynamic> crop, Map<String, dynamic> op) async {
+    final current =
+        DateTime.tryParse(op['date']?.toString() ?? '') ?? DateTime.now();
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: current,
+      firstDate: DateTime.now().subtract(const Duration(days: 365)),
+      lastDate: DateTime.now().add(const Duration(days: 730)),
+    );
+    if (picked == null) return;
+    final ops = _opsOf(crop);
+    final index = ops.indexWhere((e) => e['id'] == op['id']);
+    if (index < 0) return;
+    ops[index]['date'] = picked.toIso8601String();
+    crop['ops'] = ops;
+    setState(() {});
+    await _save();
+  }
+
+  Future<void> _addCustomOp(Map<String, dynamic> crop) async {
+    final controller = TextEditingController();
+    final title = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('إضافة عملية'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          decoration:
+              const InputDecoration(hintText: 'مثال: رش وقائي أو عزيق إضافي'),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('إلغاء')),
+          FilledButton(
+              onPressed: () =>
+                  Navigator.of(context).pop(controller.text.trim()),
+              child: const Text('اختيار الموعد')),
+        ],
+      ),
+    );
+    if (title == null || title.isEmpty || !mounted) return;
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: DateTime.now(),
+      firstDate: DateTime.now().subtract(const Duration(days: 365)),
+      lastDate: DateTime.now().add(const Duration(days: 730)),
+    );
+    if (picked == null) return;
+    final ops = _opsOf(crop);
+    ops.add({
+      'id': DateTime.now().microsecondsSinceEpoch.toString(),
+      'type': 'عملية',
+      'title': title,
+      'date': picked.toIso8601String(),
+      'done': false,
+    });
+    crop['ops'] = ops;
+    setState(() {});
+    await _save();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    var overdue = 0;
+    var dueSoon = 0;
+    for (final crop in crops) {
+      for (final op in _opsOf(crop)) {
+        if (op['done'] == true) continue;
+        final date = DateTime.tryParse(op['date']?.toString() ?? '');
+        if (date == null) continue;
+        final target = DateTime(date.year, date.month, date.day);
+        final diff = target.difference(today).inDays;
+        if (diff < 0) overdue++;
+        if (diff >= 0 && diff <= 3) dueSoon++;
+      }
+    }
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('سجلّي الزراعي')),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
+        children: [
+          const SectionTitle(
+            'محاصيلك ومواعيد عملياتها',
+            subtitle:
+                'ري وعزيق وتسميد ومكافحة وحصاد بمواعيد إرشادية تقريبية، محفوظة على جهازك وقابلة للتعديل',
+          ),
+          if (overdue > 0 || dueSoon > 0)
+            Card(
+              color: overdue > 0
+                  ? const Color(0xFFFFF1F1)
+                  : const Color(0xFFFFF4D6),
+              child: ListTile(
+                leading: Icon(Icons.notifications_active_outlined,
+                    color: overdue > 0
+                        ? const Color(0xFF9B2226)
+                        : const Color(0xFF9A7418)),
+                title: Text(
+                  [
+                    if (overdue > 0) '$overdue عملية متأخرة',
+                    if (dueSoon > 0) '$dueSoon عملية اليوم أو خلال 3 أيام',
+                  ].join(' • '),
+                  style: const TextStyle(fontWeight: FontWeight.w900),
+                ),
+                subtitle: const Text(
+                    'تذكير داخل التطبيق عند فتحه. علّم العملية كمُنجزة أو عدّل موعدها.'),
+              ),
+            ),
+          const SizedBox(height: 14),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('إضافة محصول أو نبات',
+                      style:
+                          TextStyle(fontSize: 18, fontWeight: FontWeight.w900)),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String>(
+                    value: selectedPlant,
+                    isExpanded: true,
+                    decoration:
+                        const InputDecoration(labelText: 'النبات من المكتبة'),
+                    items: [
+                      for (final plant in plantLibrary)
+                        DropdownMenuItem(
+                          value: plant.name,
+                          child: Text('${plant.name} — ${plant.category}',
+                              maxLines: 1, overflow: TextOverflow.ellipsis),
+                        ),
+                    ],
+                    onChanged: (value) {
+                      if (value != null) {
+                        setState(() => selectedPlant = value);
+                      }
+                    },
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: areaController,
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    textDirection: TextDirection.ltr,
+                    textAlign: TextAlign.right,
+                    decoration: const InputDecoration(labelText: 'المساحة'),
+                  ),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String>(
+                    value: unit,
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: 'الوحدة'),
+                    items: const [
+                      DropdownMenuItem(value: 'فدان', child: Text('فدان')),
+                      DropdownMenuItem(value: 'قيراط', child: Text('قيراط')),
+                      DropdownMenuItem(
+                          value: 'متر مربع', child: Text('متر مربع')),
+                      DropdownMenuItem(value: 'أصيص', child: Text('أصيص')),
+                    ],
+                    onChanged: (value) {
+                      if (value != null) setState(() => unit = value);
+                    },
+                  ),
+                  const SizedBox(height: 12),
+                  OutlinedButton.icon(
+                    onPressed: () async {
+                      final picked = await showDatePicker(
+                        context: context,
+                        initialDate: plantingDate,
+                        firstDate:
+                            DateTime.now().subtract(const Duration(days: 730)),
+                        lastDate: DateTime.now().add(const Duration(days: 365)),
+                      );
+                      if (picked != null) {
+                        setState(() => plantingDate = picked);
+                      }
+                    },
+                    icon: const Icon(Icons.calendar_month_outlined),
+                    label: Text(
+                        'تاريخ الزراعة: ${formatDate(plantingDate.toIso8601String())}'),
+                  ),
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      onPressed: _addCrop,
+                      icon: const Icon(Icons.playlist_add_check),
+                      label: const Text('أضف وولّد جدول العمليات'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 20),
+          if (crops.isEmpty)
+            const _EmptyCard(
+                text:
+                    'لا توجد محاصيل في سجلّك بعد. أضف محصولك وتاريخ زراعته وسيولّد التطبيق جدول عملياته.')
+          else
+            for (final crop in crops) ...[
+              Card(
+                child: ExpansionTile(
+                  leading: const CircleAvatar(
+                    backgroundColor: Color(0xFFEAF5EA),
+                    child: Icon(Icons.eco, color: green),
+                  ),
+                  title: Text(
+                      '${crop['plant']} — ${crop['area']} ${crop['unit']}',
+                      style: const TextStyle(fontWeight: FontWeight.w900)),
+                  subtitle: Text(
+                      '${crop['category']} • زراعة ${formatDate(crop['plantingDate']?.toString())} • ${_opsOf(crop).where((e) => e['done'] != true).length} عملية متبقية'),
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                      child: Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          OutlinedButton.icon(
+                            onPressed: () {
+                              final matches = plantLibrary
+                                  .where((p) => p.name == crop['plant'])
+                                  .toList();
+                              if (matches.isNotEmpty) {
+                                Navigator.of(context).push(
+                                  MaterialPageRoute<void>(
+                                      builder: (_) => PlantDetailPage(
+                                          plant: matches.first)),
+                                );
+                              }
+                            },
+                            icon: const Icon(Icons.menu_book_outlined),
+                            label: const Text('بطاقة المكتبة'),
+                          ),
+                          OutlinedButton.icon(
+                            onPressed: () => _addCustomOp(crop),
+                            icon: const Icon(Icons.add_task),
+                            label: const Text('عملية'),
+                          ),
+                          IconButton(
+                            tooltip: 'حذف المحصول من السجل',
+                            onPressed: () async {
+                              setState(() => crops.remove(crop));
+                              await _save();
+                            },
+                            icon: const Icon(Icons.delete_outline,
+                                color: Color(0xFF9B2226)),
+                          ),
+                        ],
+                      ),
+                    ),
+                    for (final op in _opsOf(crop))
+                      CheckboxListTile(
+                        value: op['done'] == true,
+                        onChanged: (value) async {
+                          final ops = _opsOf(crop);
+                          final index =
+                              ops.indexWhere((e) => e['id'] == op['id']);
+                          if (index < 0) return;
+                          ops[index]['done'] = value ?? false;
+                          crop['ops'] = ops;
+                          setState(() {});
+                          await _save();
+                        },
+                        title: Text(
+                          op['title']?.toString() ?? 'عملية',
+                          style: TextStyle(
+                            decoration: op['done'] == true
+                                ? TextDecoration.lineThrough
+                                : null,
+                          ),
+                        ),
+                        subtitle: Text(
+                            '${op['type']} • ${formatDate(op['date']?.toString())} • ${_relativeDay(DateTime.tryParse(op['date']?.toString() ?? '') ?? DateTime.now())}'),
+                        secondary: IconButton(
+                          tooltip: 'تعديل الموعد',
+                          onPressed: () => _editOpDate(crop, op),
+                          icon: const Icon(Icons.edit_calendar_outlined),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+            ],
+          const Text(
+            'المواعيد إرشادية تقريبية حسب نوع المحصول، وتتغير حسب الصنف والتربة والطقس وطريقة الري. عدّل أي موعد بما يناسب أرضك.',
+            style: TextStyle(color: muted, height: 1.6),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class LibraryPage extends StatefulWidget {
+  final String? initialCategory;
+  const LibraryPage({super.key, this.initialCategory});
+
+  @override
+  State<LibraryPage> createState() => _LibraryPageState();
+}
+
+class _LibraryPageState extends State<LibraryPage> {
+  String query = '';
+  String category = 'الكل';
+  String qualityFilter = 'الكل';
+  Set<String> favorites = {};
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.initialCategory != null) category = widget.initialCategory!;
+    _loadFavorites();
+  }
+
+  Future<void> _loadFavorites() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
+    setState(() {
+      favorites =
+          (prefs.getStringList('library_favorite_plants_v1') ?? []).toSet();
+    });
+  }
+
+  bool _hasDiseaseImage(String name) => imagesForPlant(name).any((image) {
+        final text = image.condition;
+        return text.contains('مرض') ||
+            text.contains('آفة') ||
+            text.contains('إصابة') ||
+            text.contains('نقص');
+      });
+
+  @override
+  Widget build(BuildContext context) {
+    final plants = plantLibrary.where((plant) {
+      final inCategory = category == 'الكل' || plant.category == category;
+      final inQuery = query.isEmpty ||
+          arabicSearchMatches(
+              query, [plant.name, plant.category, plant.problems]);
+      final images = imagesForPlant(plant.name);
+      final inQuality = switch (qualityFilter) {
+        'المفضلة' => favorites.contains(plant.name),
+        'بصورة' => images.isNotEmpty,
+        'صورة مرض/آفة' => _hasDiseaseImage(plant.name),
+        'بيانات ناقصة' => images.isEmpty ||
+            plantingGuides[plant.name] == null ||
+            companionWeeds[plant.name] == null,
+        _ => true,
+      };
+      return inCategory && inQuery && inQuality;
+    }).toList();
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('مكتبة النباتات'),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.copyright_outlined),
+            tooltip: 'مصادر الصور وتراخيصها',
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => const ImageCreditsPage()),
+            ),
+          ),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
+        children: [
+          const SectionTitle(
+            'كل أنواع النباتات في مكان واحد',
+            subtitle:
+                'محاصيل حقلية وخضر وفواكه ونباتات زينة وأعشاب — بيانات إرشادية عامة تختلف حسب التربة والصنف والطقس',
+          ),
+          TextField(
+            textInputAction: TextInputAction.search,
+            onChanged: (value) =>
+                setState(() => query = normalizeArabicSearch(value)),
+            decoration: const InputDecoration(
+              hintText: 'ابحث باسم النبات أو المرض أو الآفة',
+              prefixIcon: Icon(Icons.search, color: green),
+            ),
+          ),
+          const SizedBox(height: 14),
+          LibraryQualityCard(
+            total: plantLibrary.length,
+            withImage: plantLibrary
+                .where((plant) => imagesForPlant(plant.name).isNotEmpty)
+                .length,
+            withDiseaseImage: plantLibrary
+                .where((plant) => _hasDiseaseImage(plant.name))
+                .length,
+            withPlantingGuide: plantLibrary
+                .where((plant) => plantingGuides[plant.name] != null)
+                .length,
+            withWeedsGuide: plantLibrary
+                .where((plant) => companionWeeds[plant.name] != null)
+                .length,
+          ),
+          const SizedBox(height: 14),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final item in const [
+                'الكل',
+                'المفضلة',
+                'بصورة',
+                'صورة مرض/آفة',
+                'بيانات ناقصة',
+              ])
+                ChoiceChip(
+                  label: Text(item),
+                  selected: qualityFilter == item,
+                  onSelected: (_) async {
+                    setState(() => qualityFilter = item);
+                    await _loadFavorites();
+                  },
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final item in ['الكل', ...plantCategories])
+                ChoiceChip(
+                  label: Text(item),
+                  selected: category == item,
+                  onSelected: (_) => setState(() => category = item),
+                ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          Text(
+            '${plants.length} نبات',
+            style: const TextStyle(fontWeight: FontWeight.w800, color: muted),
+          ),
+          const SizedBox(height: 10),
+          if (plants.isEmpty)
+            const _EmptyCard(
+                text:
+                    'لا توجد نباتات مطابقة. جرّب كلمة بحث أخرى أو فئة مختلفة.')
+          else
+            for (final plant in plants) ...[
+              Card(
+                child: ListTile(
+                  leading: imagesForPlant(plant.name).isEmpty
+                      ? CircleAvatar(
+                          backgroundColor: const Color(0xFFEAF5EA),
+                          child: Icon(plant.icon, color: green),
+                        )
+                      : ClipRRect(
+                          borderRadius: BorderRadius.circular(12),
+                          child: Image.memory(
+                            imagesForPlant(plant.name).first.bytes,
+                            width: 56,
+                            height: 56,
+                            fit: BoxFit.cover,
+                          ),
+                        ),
+                  title: Text(plant.name,
+                      style: const TextStyle(fontWeight: FontWeight.w900)),
+                  subtitle: Text(
+                      '${plant.category} • ${plant.season}\n${plant.summary}'),
+                  isThreeLine: true,
+                  trailing: const Icon(Icons.arrow_back_ios_new, size: 18),
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                        builder: (_) => PlantDetailPage(plant: plant)),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+            ],
+        ],
+      ),
+    );
+  }
+}
+
+class PlantDetailPage extends StatelessWidget {
+  final PlantInfo plant;
+  const PlantDetailPage({super.key, required this.plant});
+
+  @override
+  Widget build(BuildContext context) {
+    final sections = <(String, String)>[
+      ('الموسم', plant.season),
+      ('نبذة', plant.summary),
+      ('الري', plant.irrigation),
+      ('التسميد', plant.fertilization),
+      ('الحصاد أو التقليم', plant.harvest),
+      ('أشهر الأمراض والآفات', plant.problems),
+      ('الوقاية والعناية', plant.prevention),
+    ];
+    return Scaffold(
+      appBar: AppBar(title: Text(plant.name)),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
+        children: [
+          Card(
+            color: const Color(0xFFEAF5EA),
+            child: Padding(
+              padding: const EdgeInsets.all(18),
+              child: Row(
+                children: [
+                  CircleAvatar(
+                    radius: 34,
+                    backgroundColor: green,
+                    child: Icon(plant.icon, color: Colors.white, size: 36),
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(plant.name,
+                            style: const TextStyle(
+                                fontSize: 22, fontWeight: FontWeight.w900)),
+                        Text('${plant.category} • ${plant.season}',
+                            style: const TextStyle(color: muted)),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: PlantFavoriteButton(plantName: plant.name),
+          ),
+          if (imagesForPlant(plant.name).isNotEmpty) ...[
+            const SizedBox(height: 14),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(16),
+              child: Image.memory(imagesForPlant(plant.name).first.bytes,
+                  height: 220, width: double.infinity, fit: BoxFit.cover),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              '${plant.name} — ${imagesForPlant(plant.name).first.condition} • ${imagesForPlant(plant.name).first.license}',
+              style: const TextStyle(color: muted, fontSize: 12),
+            ),
+            if (imagesForPlant(plant.name).length > 1) ...[
+              const SizedBox(height: 12),
+              const SectionTitle('صور الحالة والأمراض'),
+              const SizedBox(height: 8),
+              SizedBox(
+                height: 150,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
+                  itemCount: imagesForPlant(plant.name).length - 1,
+                  separatorBuilder: (context, index) =>
+                      const SizedBox(width: 10),
+                  itemBuilder: (context, i) {
+                    final img = imagesForPlant(plant.name)[i + 1];
+                    return SizedBox(
+                      width: 150,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(12),
+                            child: Image.memory(img.bytes,
+                                height: 110, width: 150, fit: BoxFit.cover),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(img.condition,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                  fontSize: 12, fontWeight: FontWeight.w700)),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ],
+          const SizedBox(height: 14),
+          for (final section in sections) ...[
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(section.$1,
+                        style: const TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w900,
+                            color: green)),
+                    const SizedBox(height: 6),
+                    Text(section.$2, style: const TextStyle(height: 1.7)),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+          ],
+          if (companionWeeds[plant.name] != null) ...[
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('الحشائش المصاحبة وطريقة التعامل معها',
+                        style: TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w900,
+                            color: green)),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final weedName
+                            in companionWeeds[plant.name]!.weeds)
+                          ActionChip(
+                            label: Text(weedName),
+                            backgroundColor: const Color(0xFFEAF5EA),
+                            side: const BorderSide(color: Color(0xFFDCE7DA)),
+                            onPressed: () {
+                              final matches = plantLibrary
+                                  .where((p) => p.name == weedName)
+                                  .toList();
+                              if (matches.isNotEmpty) {
+                                Navigator.of(context).push(
+                                  MaterialPageRoute<void>(
+                                      builder: (_) => PlantDetailPage(
+                                          plant: matches.first)),
+                                );
+                              }
+                            },
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Text(companionWeeds[plant.name]!.handling,
+                        style: const TextStyle(height: 1.7)),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+          ],
+          if (plantingGuides[plant.name] != null) ...[
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                        plant.category == 'حشائش'
+                            ? 'مواعيد الظهور والإزالة'
+                            : 'مواعيد الزراعة والحصاد',
+                        style: const TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w900,
+                            color: green)),
+                    const SizedBox(height: 8),
+                    Text(
+                        '${plant.category == 'حشائش' ? 'موعد الظهور' : 'موعد الزراعة'}: ${plantingGuides[plant.name]!.planting}',
+                        style: const TextStyle(height: 1.7)),
+                    const SizedBox(height: 6),
+                    Text(
+                        'مدة البقاء في الأرض: ${plantingGuides[plant.name]!.duration}',
+                        style: const TextStyle(height: 1.7)),
+                    const SizedBox(height: 6),
+                    Text(
+                        '${plant.category == 'حشائش' ? 'موعد الإزالة' : 'موعد الحصاد وعلامات النضج'}: ${plantingGuides[plant.name]!.harvestTime}',
+                        style: const TextStyle(height: 1.7)),
+                    const SizedBox(height: 6),
+                    Text(
+                        '${plant.category == 'حشائش' ? 'طريقة التعامل' : 'طريقة الحصاد وبعده'}: ${plantingGuides[plant.name]!.harvestMethod}',
+                        style: const TextStyle(height: 1.7)),
+                    const SizedBox(height: 6),
+                    const Text(
+                        'مواعيد إرشادية لمصر والمنيا وتختلف بالصنف والطقس وطريقة الري. سجّل محصولك في سجلّي الزراعي لتوليد مواعيد عملياته.',
+                        style: TextStyle(color: muted, height: 1.6)),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+          ],
+          if (officialNotes[plant.name] != null) ...[
+            Card(
+              color: const Color(0xFFFFF8E1),
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('من المصادر الرسمية المصرية',
+                        style: TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w900,
+                            color: green)),
+                    const SizedBox(height: 8),
+                    Text(officialNotes[plant.name]!.text,
+                        style: const TextStyle(height: 1.7)),
+                    const SizedBox(height: 6),
+                    Text('المصدر: ${officialNotes[plant.name]!.source}',
+                        style: const TextStyle(color: muted, height: 1.6)),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+          ],
+          if (commercialFarmGuides[plant.name] != null)
+            for (final section in commercialFarmGuides[plant.name]!) ...[
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(section.$1,
+                          style: const TextStyle(
+                              fontSize: 17,
+                              fontWeight: FontWeight.w900,
+                              color: green)),
+                      const SizedBox(height: 6),
+                      Text(section.$2, style: const TextStyle(height: 1.7)),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+            ],
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                    builder: (_) => FarmLogPage(initialPlant: plant.name)),
+              ),
+              icon: const Icon(Icons.event_note_outlined),
+              label: const Text('أضف إلى سجلّي وولّد المواعيد'),
+            ),
+          ),
+          const SizedBox(height: 14),
+          const Text(
+            'بيانات إرشادية عامة. الكميات الدقيقة للري والتسميد والمبيدات تحتاج تحليل تربة ومراجعة مهندس زراعي حسب الصنف والمنطقة والطقس.',
+            style: TextStyle(fontWeight: FontWeight.w800, height: 1.6),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class ImageCreditsPage extends StatelessWidget {
+  const ImageCreditsPage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('مصادر الصور وتراخيصها')),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
+        children: [
+          const SectionTitle(
+            'صور مكتبة النباتات',
+            subtitle:
+                'كل الصور من Wikimedia Commons بتراخيص مفتوحة، ومذكور تحت كل صورة مؤلفها وترخيصها ورابط صفحة مصدرها كما هو موثق فيها. التعديل الوحيد على الصور هو تصغير أبعادها وضغطها داخل التطبيق دون تغيير محتواها. صور CC BY-SA تبقى خاضعة لترخيصها الأصلي.',
+          ),
+          const SizedBox(height: 12),
+          for (final img in plantImages) ...[
+            Card(
+              child: ListTile(
+                leading: ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: Image.memory(img.bytes,
+                      width: 52, height: 52, fit: BoxFit.cover),
+                ),
+                title: Text('${img.plant} — ${img.condition}',
+                    style: const TextStyle(fontWeight: FontWeight.w800)),
+                subtitle: SelectableText(
+                    'المؤلف: ${img.author}\nالمصدر: ${img.source} • الترخيص: ${img.license}\nصفحة المصدر: ${img.sourcePage}'),
+                isThreeLine: true,
+              ),
+            ),
+            const SizedBox(height: 8),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+typedef ScanPage = PlantScannerScreen;
+
+class GeminiPlantScannerService {
+  Future<Map<String, dynamic>> analyze(File image) async {
+    if (!aiServiceConfigured) {
+      throw GeminiException(
+        'خدمة الذكاء غير مضبوطة في هذه النسخة. يلزم ربطها بخادم وسيط آمن قبل النشر.',
+      );
+    }
+    final bytes = await image.readAsBytes();
+    final lowerPath = image.path.toLowerCase();
+    final mime = lowerPath.endsWith('.png')
+        ? 'image/png'
+        : lowerPath.endsWith('.webp')
+            ? 'image/webp'
+            : lowerPath.endsWith('.heic')
+                ? 'image/heic'
+                : lowerPath.endsWith('.heif')
+                    ? 'image/heif'
+                    : 'image/jpeg';
+    const prompt =
+        'أنت خبير نباتات ومهندس زراعي يعرف نباتات مصر والمنطقة العربية. مهمتك الأولى التعرف على النبات نفسه من الصورة حتى لو كان سليمًا، وليس البحث عن مرض فقط. يشمل التعرف المحاصيل والخضر والفواكه ونباتات الزينة والأعشاب والنباتات الطبية وحشائش الحقول، ومن أي جزء ظاهر: النبات الكامل أو الجذور أو السيقان أو الأوراق أو الأزهار أو الثمار أو البذور. اذكر في growth_stage الجزء الظاهر في الصورة ومرحلة النمو، وفي notes نبّه صراحة إذا كان النبات يشبه نباتًا آخر أو حشيشة تشبه المحصول، ولا تؤكد الاسم عند الشبه. أعد JSON فقط دون أي شرح، بالمفاتيح التالية وبالعربية البسيطة: crop_name اسم النبات بالعربي، is_healthy قيمة منطقية true أو false، disease_name اسم المرض أو الآفة أو "لا توجد إصابة ظاهرة"، severity واحدة فقط من: لا توجد، منخفضة، متوسطة، عالية، confidence رقم من 0 إلى 100 يمثل ثقة التعرف، treatment_steps مصفوفة من 3 خطوات بس، كل خطوة جملة قصيرة بالمصري السهل وفيها عمل واحد فقط، من غير إنجليزي ومن غير جرعات مبيدات محددة، prevention_tip نصيحة وقاية واحدة في جملة قصيرة بالمصري السهل، plant_type نوع النبات، growth_stage مرحلة النمو أو غير واضحة، care طريقة العناية في جملة أو جملتين بالمصري السهل، notes ملحوظة قصيرة عند عدم وضوح الصورة. alternatives مصفوفة بحد أقصى احتمالين بديلين حقيقيين فقط، وكل عنصر فيه disease_name وconfidence من 0 إلى 100 أقل من أو تساوي الثقة الأساسية وreason سبب الشبه بجملة قصيرة وdistinguishing_check علامة واحدة تفرّق بين الاحتمالين؛ إذا لم يوجد بديل معقول اجعلها مصفوفة فارغة ولا تخترع بدائل. إذا لم تكن الصورة نباتًا فاجعل crop_name "ليست صورة نبات" وis_healthy false وseverity متوسطة واذكر السبب في notes. لا تخترع اسمًا مؤكدًا عند الشك؛ اذكر أقرب احتمال واخفض confidence.';
+    final text = await geminiGenerate({
+      'contents': [
+        {
+          'parts': [
+            {'text': prompt},
+            {
+              'inline_data': {
+                'mime_type': mime,
+                'data': base64Encode(bytes),
+              },
+            },
+          ],
+        },
+      ],
+      'generationConfig': {'responseMimeType': 'application/json'},
+    });
+    return normalizeScanResult(text);
+  }
+
+  static Map<String, dynamic> normalizeScanResult(String text) {
+    var clean = text.replaceAll('```json', '').replaceAll('```', '').trim();
+    final start = clean.indexOf('{');
+    final end = clean.lastIndexOf('}');
+    if (start < 0 || end <= start) {
+      throw GeminiException(
+        'رجع Gemini بنتيجة غير منظمة. جرّب إعادة الفحص بصورة أوضح.',
+      );
+    }
+    clean = clean.substring(start, end + 1);
+    Object? decoded;
+    try {
+      decoded = jsonDecode(clean);
+    } catch (_) {
+      throw GeminiException(
+        'تعذر قراءة نتيجة الفحص. جرّب إعادة الفحص بصورة أوضح.',
+      );
+    }
+    if (decoded is! Map<String, dynamic>) {
+      throw GeminiException('رجع Gemini بنتيجة غير مفهومة. أعد الفحص.');
+    }
+    final raw = decoded;
+    String textValue(List<String> keys, String fallback) {
+      for (final key in keys) {
+        final value = raw[key]?.toString().trim() ?? '';
+        if (value.isNotEmpty && value != 'null') return value;
+      }
+      return fallback;
+    }
+
+    final cropName =
+        textValue(['crop_name', 'plant_name', 'crop'], 'نبات غير مؤكد');
+    final diseaseName = textValue(
+      ['disease_name', 'disease'],
+      'لا توجد إصابة ظاهرة',
+    );
+    final healthyRaw = raw['is_healthy'];
+    final isHealthy = healthyRaw is bool
+        ? healthyRaw
+        : healthyRaw?.toString().toLowerCase() == 'true' ||
+            diseaseName.contains('لا توجد');
+    var severity = textValue(['severity'], isHealthy ? 'لا توجد' : 'متوسطة');
+    if (isHealthy || diseaseName.contains('لا توجد')) {
+      severity = 'لا توجد';
+    } else if (severity.contains('عال') || severity.contains('شديد')) {
+      severity = 'عالية';
+    } else if (severity.contains('منخفض') || severity.contains('خفيف')) {
+      severity = 'منخفضة';
+    } else {
+      severity = 'متوسطة';
+    }
+    final confidenceRaw = raw['confidence'];
+    var confidence = confidenceRaw is num
+        ? confidenceRaw.toDouble()
+        : double.tryParse(
+              normalizeDigits(confidenceRaw?.toString() ?? '')
+                  .replaceAll('%', '')
+                  .trim(),
+            ) ??
+            0;
+    if (confidence > 0 && confidence <= 1) confidence *= 100;
+    confidence = confidence.clamp(0, 100).toDouble();
+
+    final stepsRaw = raw['treatment_steps'] ?? raw['treatment'];
+    final steps = <String>[];
+    if (stepsRaw is List) {
+      steps.addAll(
+        stepsRaw.map((e) => e.toString().trim()).where((e) => e.isNotEmpty),
+      );
+    } else if (stepsRaw != null) {
+      steps.addAll(
+        stepsRaw
+            .toString()
+            .split(RegExp(r'\n|؛|;'))
+            .map((e) => e.replaceFirst(RegExp(r'^\s*[-•\d.)]+\s*'), '').trim())
+            .where((e) => e.isNotEmpty),
+      );
+    }
+    if (steps.isEmpty) {
+      steps.add(isHealthy
+          ? 'استمر في الري والتسميد المعتدل وراقب النبات دوريًا.'
+          : 'اعزل الجزء المصاب وراجع مهندسًا زراعيًا قبل أي رش.');
+    }
+
+    final alternatives = normalizeScanAlternatives(
+      raw['alternatives'] ?? raw['alternative_diagnoses'],
+      primaryName: diseaseName,
+      primaryConfidence: confidence.round(),
+    );
+    return {
+      'crop_name': cropName,
+      'is_healthy': isHealthy,
+      'disease_name': diseaseName,
+      'severity': severity,
+      'confidence': confidence.round(),
+      'treatment_steps': steps.take(5).toList(),
+      'prevention_tip': textValue(
+        ['prevention_tip', 'prevention'],
+        'افحص ظهر الورقة دوريًا وحافظ على التهوية والصرف الجيد.',
+      ),
+      'plant_type': textValue(['plant_type'], 'غير محدد'),
+      'growth_stage': textValue(['growth_stage'], 'غير واضحة'),
+      'care': textValue(['care'], ''),
+      'notes': textValue(['notes'], ''),
+      'alternatives': alternatives.map((item) => item.toJson()).toList(),
+      'needs_clearer_photo': scanNeedsClearerPhoto(
+        confidence: confidence.round(),
+        alternatives: alternatives,
+      ),
+    };
+  }
+}
+
+class PlantScannerScreen extends StatefulWidget {
+  const PlantScannerScreen({super.key});
+
+  @override
+  State<PlantScannerScreen> createState() => _PlantScannerScreenState();
+}
+
+class _PlantScannerScreenState extends State<PlantScannerScreen> {
+  final _scanner = GeminiPlantScannerService();
+  final _speech = stt.SpeechToText();
+  final _noteController = TextEditingController();
+  File? image;
+  bool loading = false;
+  bool saved = false;
+  bool speechReady = false;
+  bool listening = false;
+  String? error;
+  String? speechMessage;
+  String? selectedLocale;
+  String _noteBeforeSpeech = '';
+  Map<String, dynamic>? result;
+  List<Map<String, dynamic>> reports = [];
+  List<PendingScanJob> pendingJobs = [];
+  bool pendingBusy = false;
+  bool lastFailureWasConnectivity = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadReports();
+    _loadPendingJobs();
+  }
+
+  @override
+  void dispose() {
+    _speech.cancel();
+    _noteController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadReports() async {
+    final prefs = await SharedPreferences.getInstance();
+    final rawReports = prefs.getStringList('plant_scan_reports') ?? [];
+    final loaded = <Map<String, dynamic>>[];
+    for (final raw in rawReports) {
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map<String, dynamic>) loaded.add(decoded);
+      } catch (_) {
+        // Ignore one corrupted local report.
+      }
+    }
+    if (loaded.isEmpty) {
+      final old = prefs.getStringList('scans') ?? [];
+      loaded.addAll(old.map((item) => {'legacy': item}));
+    }
+    if (mounted) setState(() => reports = loaded);
+  }
+
+  Future<void> _loadPendingJobs() async {
+    final jobs = await PendingScanStore().load();
+    if (mounted) setState(() => pendingJobs = jobs);
+    if (jobs.isEmpty) {
+      await HasadNotifications.cancelOne('pending-scan-retry');
+    }
+  }
+
+  Future<void> _queuePendingScan() async {
+    if (image == null || pendingBusy) return;
+    setState(() => pendingBusy = true);
+    try {
+      var job = await PendingScanStore().enqueue(
+        image!,
+        note: _noteController.text,
+      );
+      if ((error ?? '').isNotEmpty) {
+        job = job.copyWith(lastError: error);
+        await PendingScanStore().update(job);
+      }
+      await _loadPendingJobs();
+      await HasadNotifications.scheduleOne(
+        id: 'pending-scan-retry',
+        title: 'حصاد: فحص مؤجل',
+        body: 'افتح حصاد عند عودة الإنترنت لإكمال فحص الصورة المحفوظة.',
+        at: DateTime.now().add(const Duration(hours: 2)),
+      );
+      if (!mounted) return;
+      setState(() {
+        error =
+            'اتحفظت الصورة بأمان على الجهاز للفحص لاحقًا (${job.id}). افتح الصفحة عند عودة الإنترنت واضغط إعادة المحاولة.';
+      });
+    } catch (e) {
+      if (mounted) {
+        setState(() => error = e.toString().replaceFirst('Exception: ', ''));
+      }
+    } finally {
+      if (mounted) setState(() => pendingBusy = false);
+    }
+  }
+
+  Future<void> _deletePendingScan(PendingScanJob job) async {
+    await PendingScanStore().remove(job.id);
+    await _loadPendingJobs();
+  }
+
+  Future<void> _retryPendingScan(PendingScanJob job) async {
+    if (pendingBusy || loading) return;
+    setState(() {
+      pendingBusy = true;
+      loading = true;
+      error = null;
+    });
+    try {
+      final parsed = await _scanner.analyze(File(job.imagePath));
+      final report = <String, dynamic>{
+        ...parsed,
+        'note': job.note,
+        'image_path': job.imagePath,
+        'saved_at': DateTime.now().toIso8601String(),
+        'deferred_scan_id': job.id,
+      };
+      final prefs = await SharedPreferences.getInstance();
+      final updated = [report, ...reports].take(50).toList();
+      await prefs.setStringList(
+        'plant_scan_reports',
+        updated.map(jsonEncode).toList(),
+      );
+      await addHistoryEvent(
+        'scan',
+        'حفظ تقرير ${report['crop_name']} في سجل الأرض',
+        '${report['disease_name']} — الخطورة ${report['severity']} — الثقة ${report['confidence']}%',
+      );
+      await PendingScanStore().remove(job.id);
+      if (!mounted) return;
+      setState(() {
+        reports = updated;
+        image = File(job.imagePath);
+        result = parsed;
+        saved = true;
+        _noteController.text = job.note;
+      });
+      await _loadPendingJobs();
+      await maybeRecordAnonymousPestReport(context, report);
+      await _showResultSheet();
+    } on GeminiException catch (e) {
+      final updatedJob = job.copyWith(
+        attempts: job.attempts + 1,
+        lastError: e.message,
+        nextRetryAt: DateTime.now().add(syncBackoff(job.attempts + 1)),
+      );
+      await PendingScanStore().update(updatedJob);
+      await _loadPendingJobs();
+      if (mounted) setState(() => error = e.message);
+    } catch (_) {
+      final updatedJob = job.copyWith(
+        attempts: job.attempts + 1,
+        lastError: 'تعذر إتمام الفحص المؤجل الآن.',
+        nextRetryAt: DateTime.now().add(syncBackoff(job.attempts + 1)),
+      );
+      await PendingScanStore().update(updatedJob);
+      await _loadPendingJobs();
+      if (mounted) {
+        setState(() => error = 'تعذر إتمام الفحص المؤجل الآن. حاول لاحقًا.');
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          pendingBusy = false;
+          loading = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _retryAllPendingScans() async {
+    for (final job in List<PendingScanJob>.of(pendingJobs)) {
+      await _retryPendingScan(job);
+      if (error != null) break;
+    }
+  }
+
+  Future<void> _pick(ImageSource source) async {
+    if (loading) return;
+    try {
+      final picked = await ImagePicker().pickImage(
+        source: source,
+        imageQuality: 82,
+        maxWidth: 1600,
+      );
+      if (picked == null || !mounted) return;
+      setState(() {
+        image = File(picked.path);
+        result = null;
+        error = null;
+        saved = false;
+      });
+      await _scan();
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        error =
+            'تعذر فتح الكاميرا أو المعرض. راجع إذن الصور والكاميرا ثم حاول مرة أخرى.';
+      });
+    }
+  }
+
+  Future<void> _scan() async {
+    if (image == null || loading) return;
+    setState(() {
+      loading = true;
+      error = null;
+      saved = false;
+    });
+    try {
+      final parsed = await _scanner.analyze(image!);
+      if (!mounted) return;
+      setState(() {
+        result = parsed;
+        lastFailureWasConnectivity = false;
+      });
+      await _showResultSheet();
+    } on GeminiException catch (e) {
+      if (mounted) {
+        setState(() {
+          error = e.message;
+          lastFailureWasConnectivity = e.isConnectivity;
+        });
+      }
+    } on SocketException {
+      if (mounted) {
+        setState(() {
+          error =
+              'لا يوجد اتصال بالإنترنت. تقدر تحفظ الصورة للفحص لاحقًا، والتقارير المحفوظة تعمل دون إنترنت.';
+          lastFailureWasConnectivity = true;
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() => error =
+            'تعذر إتمام الفحص الآن. تأكد من الإنترنت ووضوح الصورة ثم أعد الفحص.');
+      }
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+  }
+
+  Future<void> _saveReport() async {
+    if (result == null || saved) return;
+    final report = <String, dynamic>{
+      ...result!,
+      'note': _noteController.text.trim(),
+      'image_path': image?.path ?? '',
+      'saved_at': DateTime.now().toIso8601String(),
+    };
+    final prefs = await SharedPreferences.getInstance();
+    final updated = [report, ...reports].take(50).toList();
+    await prefs.setStringList(
+      'plant_scan_reports',
+      updated.map(jsonEncode).toList(),
+    );
+    await addHistoryEvent(
+      'scan',
+      'حفظ تقرير ${report['crop_name']} في سجل الأرض',
+      '${report['disease_name']} — الخطورة ${report['severity']} — الثقة ${report['confidence']}%',
+    );
+    if (!mounted) return;
+    setState(() {
+      reports = updated;
+      saved = true;
+    });
+    await maybeRecordAnonymousPestReport(context, report);
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+          content: Text('حُفظ التقرير في سجل الأرض على هذا الجهاز.')),
+    );
+  }
+
+  Future<void> _saveNoteOnly() async {
+    final note = _noteController.text.trim();
+    if (note.isEmpty) {
+      setState(() => speechMessage = 'اكتب ملاحظة. أو سجلها بالميكروفون.');
+      return;
+    }
+    await addHistoryEvent('farmer_note', 'ملاحظة مزارع', note);
+    if (!mounted) return;
+    setState(() => speechMessage = 'اتحفظت الملاحظة في سجل الأرض.');
+  }
+
+  String _speechErrorText(String code) {
+    if (code.contains('permission')) {
+      return 'اسمح لحصاد يستخدم الميكروفون. فعّله من إعدادات التطبيق. أو اكتب الملاحظة بإيدك.';
+    }
+    if (code.contains('language')) {
+      return 'العربي مش موجود في خدمة الصوت. نزّله من إعدادات الموبايل. أو اكتب الملاحظة بإيدك.';
+    }
+    if (code.contains('network')) {
+      return 'خدمة الصوت محتاجة نت على الموبايل ده. شوف الشبكة. أو اكتب الملاحظة بإيدك.';
+    }
+    if (code.contains('no_match') || code.contains('speech_timeout')) {
+      return 'ما سمعتش كلام واضح. قرّب الموبايل منك. واتكلم بالمصري تاني.';
+    }
+    if (code.contains('busy')) {
+      return 'خدمة الصوت مشغولة دلوقتي. استنى شوية. وجرّب تاني.';
+    }
+    return 'الصوت مش شغال على الموبايل ده. اكتب الملاحظة بإيدك.';
+  }
+
+  Future<void> _toggleSpeech() async {
+    if (listening) {
+      await _speech.stop();
+      if (mounted) setState(() => listening = false);
+      return;
+    }
+    setState(() => speechMessage = null);
+    try {
+      if (!speechReady) {
+        speechReady = await _speech.initialize(
+          onError: (e) {
+            if (!mounted) return;
+            setState(() {
+              listening = false;
+              speechMessage = _speechErrorText(e.errorMsg);
+            });
+          },
+          onStatus: (status) {
+            if (!mounted) return;
+            if (status == 'done' || status == 'notListening') {
+              setState(() => listening = false);
+            }
+          },
+        ).timeout(const Duration(seconds: 12));
+      }
+      if (!speechReady) {
+        if (mounted) {
+          setState(() => speechMessage =
+              'الصوت مش متاح. أو إذن الميكروفون مقفول. اكتب الملاحظة بإيدك.');
+        }
+        return;
+      }
+      final locales =
+          await _speech.locales().timeout(const Duration(seconds: 8));
+      String? chosen;
+      for (final locale in locales) {
+        final id = locale.localeId.replaceAll('-', '_');
+        if (id.toLowerCase() == 'ar_eg') chosen = locale.localeId;
+      }
+      chosen ??= locales
+          .where((l) => l.localeId.toLowerCase().startsWith('ar'))
+          .map((l) => l.localeId)
+          .firstOrNull;
+      if (chosen == null) {
+        if (mounted) {
+          setState(() => speechMessage =
+              'العربي مش موجود في خدمة الصوت. نزّله من إعدادات الموبايل. أو اكتب الملاحظة بإيدك.');
+        }
+        return;
+      }
+      selectedLocale = chosen;
+      _noteBeforeSpeech = _noteController.text.trim();
+      setState(() {
+        listening = true;
+        speechMessage = chosen!.replaceAll('-', '_').toLowerCase() == 'ar_eg'
+            ? 'بسمعك بالمصري. اتكلم براحتك. ودوس الميكروفون لما تخلص.'
+            : 'المصري مش متاح. بسمعك بأقرب عربي موجود.';
+      });
+      await _speech.listen(
+        onResult: (recognition) {
+          if (!mounted) return;
+          final words = recognition.recognizedWords.trim();
+          final combined =
+              [_noteBeforeSpeech, words].where((e) => e.isNotEmpty).join(' ');
+          _noteController.value = TextEditingValue(
+            text: combined,
+            selection: TextSelection.collapsed(offset: combined.length),
+          );
+          setState(() {
+            saved = false;
+            if (recognition.finalResult) listening = false;
+          });
+        },
+        listenOptions: stt.SpeechListenOptions(
+          localeId: chosen,
+          listenMode: stt.ListenMode.dictation,
+          partialResults: true,
+          cancelOnError: true,
+          listenFor: const Duration(seconds: 60),
+          pauseFor: const Duration(seconds: 8),
+        ),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        listening = false;
+        speechMessage =
+            'الميكروفون مش شغال. شوف الإذن وخدمة الصوت. أو اكتب الملاحظة بإيدك.';
+      });
+    }
+  }
+
+  Future<void> _showResultSheet() async {
+    if (result == null || !mounted) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (sheetContext) {
+        return StatefulBuilder(
+          builder: (context, setSheetState) {
+            return DraggableScrollableSheet(
+              expand: false,
+              initialChildSize: .74,
+              minChildSize: .45,
+              maxChildSize: .94,
+              builder: (context, scrollController) {
+                return ListView(
+                  controller: scrollController,
+                  padding: const EdgeInsets.fromLTRB(18, 4, 18, 24),
+                  children: [
+                    _ScanResultContent(
+                      result: result!,
+                      note: _noteController.text.trim(),
+                      saved: saved,
+                      onSave: () async {
+                        await _saveReport();
+                        setSheetState(() {});
+                      },
+                      onRescan: () {
+                        Navigator.of(sheetContext).pop();
+                        _scan();
+                      },
+                    ),
+                  ],
+                );
+              },
+            );
+          },
+        );
+      },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final keyboardOpen = MediaQuery.of(context).viewInsets.bottom > 0;
+    return Stack(
+      children: [
+        ListView(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 112),
+          children: [
+            const SectionTitle(
+              'صوّر النبات للتعرف عليه وفحصه',
+              subtitle:
+                  'محاصيل وخضر وفواكه ونباتات زينة وأعشاب — النبات كاملًا أو الورقة أو الزهرة أو الثمرة',
+            ),
+            Container(
+              height: 240,
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(
+                  colors: [Color(0xFFEAF5EA), Color(0xFFFFF4D6)],
+                ),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: green.withOpacity(.18)),
+              ),
+              child: image == null
+                  ? Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(16),
+                            child: Image.memory(
+                              appIcons['assets/icons/scan.png']!,
+                              width: 88,
+                              height: 88,
+                              fit: BoxFit.cover,
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          const Padding(
+                            padding: EdgeInsets.symmetric(horizontal: 16),
+                            child: Text(
+                              'صوّر النبات أو الورقة أو الزهرة أو الثمرة بوضوح\nوتجنب الظل والاهتزاز',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                  fontWeight: FontWeight.w900, height: 1.6),
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  : ClipRRect(
+                      borderRadius: BorderRadius.circular(16),
+                      child: Image.file(image!, fit: BoxFit.cover),
+                    ),
+            ),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: loading ? null : () => _pick(ImageSource.camera),
+                    icon: const Icon(Icons.camera_alt),
+                    label: const Text('التقاط صورة'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed:
+                        loading ? null : () => _pick(ImageSource.gallery),
+                    icon: const Icon(Icons.photo_library_outlined),
+                    label: const Text('من المعرض'),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            FilledButton.icon(
+              onPressed: image == null || loading ? null : _scan,
+              style: FilledButton.styleFrom(
+                  backgroundColor: gold, foregroundColor: deepGreen),
+              icon: loading
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.refresh),
+              label: Text(loading
+                  ? 'جارٍ التعرف والفحص...'
+                  : result == null
+                      ? 'تعرف على النبات وافحصه'
+                      : 'إعادة الفحص'),
+            ),
+            const SizedBox(height: 16),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'ملاحظات المزارع',
+                      style:
+                          TextStyle(fontSize: 18, fontWeight: FontWeight.w900),
+                    ),
+                    const SizedBox(height: 6),
+                    const Text(
+                      'اكتب ملاحظة. أو دوس الميكروفون واتكلم بالمصري.',
+                      style:
+                          TextStyle(color: muted, fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: _noteController,
+                      minLines: 2,
+                      maxLines: 4,
+                      onChanged: (_) => setState(() => saved = false),
+                      decoration: const InputDecoration(
+                        hintText: 'مثال: الاصفرار ظهر بعد الري من يومين...',
+                        prefixIcon: Icon(Icons.note_alt_outlined, color: green),
+                      ),
+                    ),
+                    if (speechMessage != null) ...[
+                      const SizedBox(height: 10),
+                      Text(
+                        speechMessage!,
+                        style: const TextStyle(
+                            color: Color(0xFF8A5A00),
+                            fontWeight: FontWeight.w800,
+                            height: 1.55),
+                      ),
+                    ],
+                    const SizedBox(height: 12),
+                    OutlinedButton.icon(
+                      onPressed: _saveNoteOnly,
+                      icon: const Icon(Icons.save_outlined),
+                      label: const Text('حفظ الملاحظة في سجل الأرض'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            if (error != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: Card(
+                  color: const Color(0xFFFFF1F1),
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(error!,
+                            style: const TextStyle(
+                                color: Color(0xFF9B2226),
+                                fontWeight: FontWeight.w800,
+                                height: 1.6)),
+                        if (image != null) ...[
+                          const SizedBox(height: 12),
+                          OutlinedButton.icon(
+                            onPressed: pendingBusy ? null : _queuePendingScan,
+                            icon: const Icon(Icons.schedule_outlined),
+                            label: Text(lastFailureWasConnectivity
+                                ? 'حفظ الصورة للفحص عند عودة الإنترنت'
+                                : 'حفظ الصورة للفحص لاحقًا'),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            if (result != null) ...[
+              const SizedBox(height: 16),
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(18),
+                  child: _ScanResultContent(
+                    result: result!,
+                    note: _noteController.text.trim(),
+                    saved: saved,
+                    onSave: _saveReport,
+                    onRescan: _scan,
+                  ),
+                ),
+              ),
+            ],
+            if (pendingJobs.isNotEmpty) ...[
+              const SizedBox(height: 22),
+              const SectionTitle(
+                'فحوص مؤجلة دون إنترنت',
+                subtitle:
+                    'الصور محفوظة داخل التطبيق على الجهاز. أعد المحاولة عند عودة الإنترنت؛ لا تُرسل تلقائيًا في الخلفية.',
+              ),
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: OutlinedButton.icon(
+                  onPressed: pendingBusy ? null : _retryAllPendingScans,
+                  icon: const Icon(Icons.cloud_upload_outlined),
+                  label: const Text('إعادة محاولة الكل'),
+                ),
+              ),
+              const SizedBox(height: 10),
+              for (final job in pendingJobs)
+                Card(
+                  child: ListTile(
+                    leading: ClipRRect(
+                      borderRadius: BorderRadius.circular(10),
+                      child: Image.file(
+                        File(job.imagePath),
+                        width: 52,
+                        height: 52,
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, __, ___) =>
+                            const Icon(Icons.broken_image_outlined),
+                      ),
+                    ),
+                    title: Text(
+                      'فحص محفوظ ${formatDate(job.createdAt.toIso8601String())}',
+                      style: const TextStyle(fontWeight: FontWeight.w900),
+                    ),
+                    subtitle: Text(
+                      'محاولات: ${job.attempts}${job.note.isEmpty ? '' : '\n${job.note}'}${job.lastError.isEmpty ? '' : '\nآخر خطأ: ${job.lastError}'}',
+                    ),
+                    isThreeLine:
+                        job.note.isNotEmpty || job.lastError.isNotEmpty,
+                    trailing: Wrap(
+                      spacing: 4,
+                      children: [
+                        IconButton(
+                          tooltip: 'إعادة الفحص',
+                          onPressed:
+                              pendingBusy ? null : () => _retryPendingScan(job),
+                          icon: const Icon(Icons.refresh, color: green),
+                        ),
+                        IconButton(
+                          tooltip: 'حذف الفحص المؤجل',
+                          onPressed: pendingBusy
+                              ? null
+                              : () => _deletePendingScan(job),
+                          icon: const Icon(Icons.delete_outline),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+            if (reports.isNotEmpty) ...[
+              const SizedBox(height: 22),
+              const SectionTitle('تقارير محفوظة في سجل الأرض',
+                  subtitle: 'متاحة على هذا الجهاز دون إنترنت'),
+              for (final report in reports.take(10))
+                Card(
+                  child: ListTile(
+                    leading: const Icon(Icons.assignment_turned_in_outlined,
+                        color: green),
+                    title: Text(
+                      report['legacy']?.toString() ??
+                          '${report['crop_name'] ?? 'نبات'} — ${report['disease_name'] ?? ''}',
+                      style: const TextStyle(fontWeight: FontWeight.w900),
+                    ),
+                    subtitle: Text(
+                      report['legacy'] != null
+                          ? 'تقرير محفوظ سابقًا'
+                          : 'الخطورة: ${report['severity'] ?? '-'} • الثقة: ${report['confidence'] ?? '-'}% • ${formatDate(report['saved_at']?.toString())}'
+                              '${(report['note'] ?? '').toString().isEmpty ? '' : '\n${report['note']}'}',
+                    ),
+                    isThreeLine: (report['note'] ?? '').toString().isNotEmpty,
+                  ),
+                ),
+            ],
+          ],
+        ),
+        if (!keyboardOpen)
+          PositionedDirectional(
+            end: 16,
+            bottom: 16,
+            child: FloatingActionButton(
+              heroTag: 'farmer-voice-note',
+              tooltip: listening ? 'إيقاف التسجيل' : 'تسجيل ملاحظة صوتية',
+              onPressed: _toggleSpeech,
+              backgroundColor: listening ? const Color(0xFFB3261E) : gold,
+              foregroundColor: listening ? Colors.white : deepGreen,
+              child: Icon(listening ? Icons.stop : Icons.mic, size: 28),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class _ScanResultContent extends StatelessWidget {
+  final Map<String, dynamic> result;
+  final String note;
+  final bool saved;
+  final Future<void> Function() onSave;
+  final VoidCallback onRescan;
+
+  const _ScanResultContent({
+    required this.result,
+    required this.note,
+    required this.saved,
+    required this.onSave,
+    required this.onRescan,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final steps = (result['treatment_steps'] as List? ?? [])
+        .map((e) => e.toString())
+        .toList();
+    final summary = [
+      'النبات: ${result['crop_name'] ?? '-'}',
+      'الحالة: ${result['is_healthy'] == true ? 'سليم' : 'يحتاج متابعة'}',
+      'المرض أو الآفة: ${result['disease_name'] ?? '-'}',
+      'درجة الخطورة: ${result['severity'] ?? '-'}',
+      'درجة الثقة: ${result['confidence'] ?? '-'}%',
+      if (steps.isNotEmpty) 'خطوات العلاج:',
+      for (var i = 0; i < steps.length; i++) '${i + 1}. ${steps[i]}',
+      'نصيحة الوقاية: ${result['prevention_tip'] ?? '-'}',
+    ].join('\n');
+    return GestureDetector(
+      onLongPress: () => copyHasadText(context, summary),
+      child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Align(
+          alignment: Alignment.centerLeft,
+          child: OutlinedButton.icon(
+            onPressed: () => copyHasadText(context, summary),
+            icon: const Icon(Icons.copy, size: 18),
+            label: const Text('نسخ النتيجة'),
+          ),
+        ),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('النبات',
+                      style:
+                          TextStyle(color: muted, fontWeight: FontWeight.w800)),
+                  Text(
+                    '${result['crop_name'] ?? '-'}',
+                    style: const TextStyle(
+                        fontSize: 26,
+                        fontWeight: FontWeight.w900,
+                        color: green),
+                  ),
+                  Text(
+                    '${result['plant_type'] ?? ''} • ${result['growth_stage'] ?? ''}',
+                    style: const TextStyle(
+                        color: muted, fontWeight: FontWeight.w700),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 10),
+            _SeverityBadge(
+              severity: '${result['severity'] ?? 'متوسطة'}',
+              isHealthy: result['is_healthy'] == true,
+            ),
+          ],
+        ),
+        const SizedBox(height: 16),
+        _ResultLine(
+            'الحالة', result['is_healthy'] == true ? 'سليم' : 'يحتاج متابعة'),
+        _ResultLine('المرض أو الآفة', '${result['disease_name'] ?? '-'}'),
+        _ResultLine('درجة الخطورة', '${result['severity'] ?? '-'}'),
+        _ResultLine('درجة الثقة في التعرف', '${result['confidence'] ?? '-'}%'),
+        if ((result['alternatives'] as List? ?? []).isNotEmpty) ...[
+          const SizedBox(height: 8),
+          const Text(
+            'احتمالات بديلة — لا تعالج على أساسها وحدها',
+            style: TextStyle(fontSize: 17, fontWeight: FontWeight.w900),
+          ),
+          const SizedBox(height: 8),
+          for (final raw in (result['alternatives'] as List))
+            if (raw is Map)
+              Card(
+                color: const Color(0xFFFFF8E1),
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${raw['disease_name'] ?? 'احتمال بديل'} — ${raw['confidence'] ?? '-'}%',
+                        style: const TextStyle(fontWeight: FontWeight.w900),
+                      ),
+                      if ((raw['reason'] ?? '').toString().isNotEmpty)
+                        Text('سبب الشبه: ${raw['reason']}',
+                            style: const TextStyle(height: 1.55)),
+                      if ((raw['distinguishing_check'] ?? '')
+                          .toString()
+                          .isNotEmpty)
+                        Text(
+                          'علامة تفرّق: ${raw['distinguishing_check']}',
+                          style: const TextStyle(height: 1.55),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+        ],
+        if (result['needs_clearer_photo'] == true) ...[
+          const SizedBox(height: 8),
+          const Card(
+            color: Color(0xFFFFF1F1),
+            child: Padding(
+              padding: EdgeInsets.all(14),
+              child: Text(
+                'الثقة غير كافية أو الاحتمالات متقاربة. صوّر الورقة من فوق ومن تحت، وقرّب من العرض، وصوّر النبات كله قبل أي علاج.',
+                style: TextStyle(fontWeight: FontWeight.w900, height: 1.6),
+              ),
+            ),
+          ),
+        ],
+        const Divider(height: 28),
+        const Text('خطوات العلاج المبسطة',
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900)),
+        const SizedBox(height: 10),
+        for (var i = 0; i < steps.length; i++)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                CircleAvatar(
+                  radius: 15,
+                  backgroundColor: const Color(0xFFEAF5EA),
+                  child: Text('${i + 1}',
+                      style: const TextStyle(
+                          color: green, fontWeight: FontWeight.w900)),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(steps[i],
+                      style: const TextStyle(
+                          height: 1.6, fontWeight: FontWeight.w700)),
+                ),
+              ],
+            ),
+          ),
+        const SizedBox(height: 4),
+        _ResultLine('نصيحة الوقاية', '${result['prevention_tip'] ?? '-'}'),
+        if ((result['care'] ?? '').toString().trim().isNotEmpty)
+          _ResultLine('العناية بالنبات', '${result['care']}'),
+        if ((result['notes'] ?? '').toString().trim().isNotEmpty)
+          _ResultLine('ملحوظة الفحص', '${result['notes']}'),
+        if (note.isNotEmpty) _ResultLine('ملاحظة المزارع', note),
+        const SizedBox(height: 8),
+        const Text(
+          'التعرف والتشخيص استرشاديان، أكّدهما مع مهندس زراعي قبل الرش أو تغيير العناية.',
+          style: TextStyle(fontWeight: FontWeight.w900, height: 1.55),
+        ),
+        const SizedBox(height: 16),
+        SizedBox(
+          width: double.infinity,
+          child: FilledButton.icon(
+            onPressed: saved ? null : onSave,
+            icon: Icon(saved ? Icons.check_circle : Icons.save_outlined),
+            label: Text(saved ? 'محفوظ في سجل الأرض' : 'حفظ في سجل الأرض'),
+          ),
+        ),
+        const SizedBox(height: 10),
+        SizedBox(
+          width: double.infinity,
+          child: OutlinedButton.icon(
+            onPressed: onRescan,
+            icon: const Icon(Icons.refresh),
+            label: const Text('إعادة الفحص'),
+          ),
+        ),
+      ],
+      ),
+    );
+  }
+}
+
+class _SeverityBadge extends StatelessWidget {
+  final String severity;
+  final bool isHealthy;
+
+  const _SeverityBadge({required this.severity, required this.isHealthy});
+
+  @override
+  Widget build(BuildContext context) {
+    final high = severity.contains('عال');
+    final medium = severity.contains('متوسط') || severity.contains('منخفض');
+    final background = isHealthy || severity.contains('لا توجد')
+        ? const Color(0xFFE3F4E5)
+        : high
+            ? const Color(0xFFFFE3E0)
+            : const Color(0xFFFFF0D6);
+    final foreground = isHealthy || severity.contains('لا توجد')
+        ? green
+        : high
+            ? const Color(0xFF9B2226)
+            : const Color(0xFF8A5A00);
+    final label = isHealthy ? 'سليم' : 'خطورة $severity';
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      decoration: BoxDecoration(
+        color: background,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: foreground.withOpacity(.35)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            isHealthy
+                ? Icons.check_circle
+                : medium
+                    ? Icons.warning_amber
+                    : Icons.error_outline,
+            color: foreground,
+            size: 18,
+          ),
+          const SizedBox(width: 5),
+          Text(label,
+              style: TextStyle(color: foreground, fontWeight: FontWeight.w900)),
+        ],
+      ),
+    );
+  }
+}
+
+class _ResultLine extends StatelessWidget {
+  final String label;
+  final String value;
+
+  const _ResultLine(this.label, this.value);
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: RichText(
+        text: TextSpan(
+          style: DefaultTextStyle.of(context).style.copyWith(height: 1.6),
+          children: [
+            TextSpan(
+                text: '$label: ',
+                style: const TextStyle(fontWeight: FontWeight.w900)),
+            TextSpan(text: value),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class CropData {
+  final String name;
+  final double water;
+  final double n;
+  final double p;
+  final double k;
+  final int days;
+
+  const CropData(this.name, this.water, this.n, this.p, this.k, this.days);
+}
+
+const cropData = [
+  CropData('قصب السكر', 420, 210, 45, 90, 360),
+  CropData('بنجر السكر', 300, 110, 35, 60, 210),
+  CropData('القمح', 240, 90, 30, 40, 150),
+  CropData('الذرة', 330, 130, 40, 55, 120),
+  CropData('البرسيم', 280, 40, 30, 50, 180),
+  CropData('البصل', 260, 120, 40, 80, 150),
+  CropData('الثوم', 240, 110, 40, 70, 180),
+  CropData('الطماطم', 280, 150, 60, 120, 140),
+  CropData('البطاطس', 300, 140, 50, 140, 120),
+  CropData('الموالح', 350, 160, 40, 120, 365),
+];
+
+class CalculatorPage extends StatefulWidget {
+  const CalculatorPage({super.key});
+
+  @override
+  State<CalculatorPage> createState() => _CalculatorState();
+}
+
+class _CalculatorState extends State<CalculatorPage> {
+  CropData crop = cropData[2];
+  String unit = 'فدان';
+  String soil = 'صفراء';
+  String irrigation = 'غمر';
+  final area = TextEditingController(text: '1');
+  final age = TextEditingController(text: '30');
+  final soilN = TextEditingController();
+  final soilP = TextEditingController();
+  final soilK = TextEditingController();
+  IrrigationEstimate? estimate;
+  List<List<String>> rows = [];
+  List<String> saved = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    area.dispose();
+    age.dispose();
+    soilN.dispose();
+    soilP.dispose();
+    soilK.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
+    setState(() => saved = prefs.getStringList('schedules') ?? []);
+  }
+
+  Future<void> _calc() async {
+    final areaValue =
+        double.tryParse(normalizeDigits(area.text).trim().replaceAll(',', '.'));
+    final parsedAge = int.tryParse(normalizeDigits(age.text).trim());
+    if (areaValue == null ||
+        areaValue <= 0 ||
+        parsedAge == null ||
+        parsedAge < 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('اكتب مساحة أكبر من صفر وعمر نبات صحيحًا بالأيام.'),
+        ),
+      );
+      return;
+    }
+    var feddan = areaValue;
+    if (unit == 'قيراط') feddan /= 24;
+    if (unit == 'هكتار') feddan *= 2.381;
+    double credit(TextEditingController controller) =>
+        double.tryParse(
+          normalizeDigits(controller.text).trim().replaceAll(',', '.'),
+        ) ??
+        0;
+    final calculated = calculateIrrigationEstimate(
+      areaFeddan: feddan,
+      ageDays: parsedAge,
+      cropDurationDays: crop.days,
+      baseWeeklyWaterPerFeddan: crop.water,
+      nitrogenKgPerFeddanSeason: crop.n,
+      phosphorusKgPerFeddanSeason: crop.p,
+      potassiumKgPerFeddanSeason: crop.k,
+      soil: soil,
+      irrigation: irrigation,
+      soilNitrogenCreditKgPerFeddan: credit(soilN),
+      soilPhosphorusCreditKgPerFeddan: credit(soilP),
+      soilPotassiumCreditKgPerFeddan: credit(soilK),
+    );
+    estimate = calculated;
+    String nutrient(double perFeddan, double total) =>
+        '${perFeddan.toStringAsFixed(1)} / إجمالي ${total.toStringAsFixed(1)}';
+    rows = [
+      for (int week = 1; week <= 4; week++)
+        [
+          'الأسبوع $week',
+          '${calculated.weeklyWaterM3.toStringAsFixed(0)} م³',
+          nutrient(
+            calculated.nitrogenKgPerFeddanWeek,
+            calculated.nitrogenKgTotalWeek,
+          ),
+          nutrient(
+            calculated.phosphorusKgPerFeddanWeek,
+            calculated.phosphorusKgTotalWeek,
+          ),
+          nutrient(
+            calculated.potassiumKgPerFeddanWeek,
+            calculated.potassiumKgTotalWeek,
+          ),
+        ],
+    ];
+    final weeklyWater = calculated.weeklyWaterM3;
+    final summary =
+        '${crop.name} | ${feddan.toStringAsFixed(2)} فدان | $soil | $irrigation | ماء أسبوعي ${weeklyWater.toStringAsFixed(0)} م³';
+    saved = [summary, ...saved].take(10).toList();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList('schedules', saved);
+    await addHistoryEvent('calculator', 'حساب ري وتسميد ${crop.name}', summary);
+    if (mounted) setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('التسميد')),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
+        children: [
+          const SectionTitle(
+            'احسب احتياج محصولك',
+            subtitle:
+                'جدول أسبوعي استرشادي للماء والنيتروجين والفوسفور والبوتاسيوم',
+          ),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(18),
+              child: Column(
+                children: [
+                  DropdownButtonFormField<CropData>(
+                    value: crop,
+                    decoration: const InputDecoration(labelText: 'المحصول'),
+                    items: [
+                      for (final item in cropData)
+                        DropdownMenuItem(value: item, child: Text(item.name)),
+                    ],
+                    onChanged: (value) => setState(() => crop = value!),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: area,
+                          keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true),
+                          textDirection: TextDirection.ltr,
+                          textAlign: TextAlign.right,
+                          decoration:
+                              const InputDecoration(labelText: 'مساحة الأرض'),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: DropdownButtonFormField<String>(
+                          value: unit,
+                          decoration:
+                              const InputDecoration(labelText: 'الوحدة'),
+                          items: [
+                            for (final item in ['فدان', 'قيراط', 'هكتار'])
+                              DropdownMenuItem(value: item, child: Text(item)),
+                          ],
+                          onChanged: (value) => setState(() => unit = value!),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: age,
+                    keyboardType: TextInputType.number,
+                    textDirection: TextDirection.ltr,
+                    textAlign: TextAlign.right,
+                    decoration:
+                        const InputDecoration(labelText: 'عمر النبات بالأيام'),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: DropdownButtonFormField<String>(
+                          value: soil,
+                          decoration:
+                              const InputDecoration(labelText: 'نوع التربة'),
+                          items: [
+                            for (final item in ['طينية', 'رملية', 'صفراء'])
+                              DropdownMenuItem(value: item, child: Text(item)),
+                          ],
+                          onChanged: (value) => setState(() => soil = value!),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: DropdownButtonFormField<String>(
+                          value: irrigation,
+                          decoration:
+                              const InputDecoration(labelText: 'نظام الري'),
+                          items: [
+                            for (final item in ['غمر', 'تنقيط', 'رش'])
+                              DropdownMenuItem(value: item, child: Text(item)),
+                          ],
+                          onChanged: (value) =>
+                              setState(() => irrigation = value!),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  const Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: Text(
+                      'من تحليل التربة عندك — اختياري (كجم/فدان للموسم)',
+                      style: TextStyle(fontWeight: FontWeight.w900),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: soilN,
+                          keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true),
+                          textDirection: TextDirection.ltr,
+                          textAlign: TextAlign.right,
+                          decoration:
+                              const InputDecoration(labelText: 'نيتروجين'),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: soilP,
+                          keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true),
+                          textDirection: TextDirection.ltr,
+                          textAlign: TextAlign.right,
+                          decoration:
+                              const InputDecoration(labelText: 'فوسفور'),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: soilK,
+                          keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true),
+                          textDirection: TextDirection.ltr,
+                          textAlign: TextAlign.right,
+                          decoration:
+                              const InputDecoration(labelText: 'بوتاسيوم'),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  const Text(
+                    'سيبها فاضية لو ما عندكش تحليل. الحاسبة مش هتفترض قيم من عندها.',
+                    style: TextStyle(color: muted, height: 1.55),
+                  ),
+                  const SizedBox(height: 16),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      onPressed: _calc,
+                      icon: const Icon(Icons.calculate_outlined),
+                      label: const Text('احسب الآن'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (rows.isNotEmpty && estimate != null) ...[
+            const SizedBox(height: 16),
+            Card(
+              color: const Color(0xFFEAF5EA),
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Text(
+                  'مرحلة النمو: ${estimate!.growthStage} • عامل النمو ${estimate!.growthFactor.toStringAsFixed(2)} • عامل ماء التربة ${estimate!.soilWaterFactor.toStringAsFixed(2)} • عامل سماد التربة ${estimate!.soilFertilizerFactor.toStringAsFixed(2)} • عامل الري ${estimate!.irrigationFactor.toStringAsFixed(2)}.\nأعمدة العناصر: كجم/فدان/أسبوع ثم إجمالي المساحة/أسبوع.',
+                  style: const TextStyle(
+                      height: 1.65, fontWeight: FontWeight.w800),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Card(
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
+                child: DataTable(
+                  columns: const [
+                    DataColumn(label: Text('الأسبوع')),
+                    DataColumn(label: Text('الماء')),
+                    DataColumn(label: Text('نيتروجين كجم/فدان')),
+                    DataColumn(label: Text('فوسفور كجم/فدان')),
+                    DataColumn(label: Text('بوتاسيوم كجم/فدان')),
+                  ],
+                  rows: [
+                    for (final row in rows)
+                      DataRow(cells: [
+                        for (final cell in row) DataCell(Text(cell))
+                      ]),
+                  ],
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: Text(
+                estimate!.warnings.join('\n'),
+                style: const TextStyle(color: muted, height: 1.6),
+              ),
+            ),
+          ],
+          if (saved.isNotEmpty) ...[
+            const SizedBox(height: 22),
+            const SectionTitle('جداول محفوظة',
+                subtitle: 'متاحة دون إنترنت على هذا الجهاز'),
+            for (final item in saved)
+              Card(
+                child: ListTile(
+                  leading: const Icon(Icons.save_outlined, color: gold),
+                  title: Text(item),
+                ),
+              ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class AdvisorPage extends StatefulWidget {
+  final VoidCallback? onScan;
+  const AdvisorPage({super.key, this.onScan});
+
+  @override
+  State<AdvisorPage> createState() => _AdvisorState();
+}
+
+class _AdvisorState extends State<AdvisorPage> {
+  final question = TextEditingController();
+  final _speech = stt.SpeechToText();
+  static const _ttsChannel = MethodChannel('hasad/tts');
+  bool loading = false;
+  bool listening = false;
+  bool voiceMode = true;
+  bool speaking = false;
+  String dialect = 'egyptian'; // egyptian | fusha
+  VoicePersona persona = VoicePersona.engineer;
+  SpeechSpeed speechSpeed = SpeechSpeed.medium;
+  String? selectedVoiceName;
+  List<Map<String, String>> deviceVoices = [];
+  String? voiceMessage;
+  // تجهيز الميكروفون مرة واحدة وحفظ اللغة، حتى لا يتهنج الزر كل مرة.
+  bool _speechReady = false;
+  String? _localeId;
+  DateTime _lastPartialAt = DateTime.fromMillisecondsSinceEpoch(0);
   List<Map<String, String>> messages = [
     {
       'role': 'advisor',
@@ -7881,6 +10944,10 @@ class _AdvisorState extends State<AdvisorPage> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               SegmentedButton<String>(
+                style: SegmentedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+                  textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+                ),
                 segments: const [
                   ButtonSegment(
                       value: 'egyptian',
@@ -7905,11 +10972,28 @@ class _AdvisorState extends State<AdvisorPage> {
                     : 'الرد بالمصري السليم وبصوت عالي الجودة.',
                 style: const TextStyle(color: muted, fontSize: 13),
               ),
-              const SizedBox(height: 10),
-              const Text('نبرة الصوت',
-                  style: TextStyle(fontWeight: FontWeight.bold)),
+              const SizedBox(height: 8),
+              ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                childrenPadding: const EdgeInsets.only(bottom: 8),
+                title: const Text('إعدادات الصوت',
+                    style: TextStyle(fontWeight: FontWeight.bold)),
+                subtitle: Text(
+                  '${persona.label} · سرعة ${speechSpeed.label}',
+                  style: const TextStyle(color: muted, fontSize: 13),
+                ),
+                children: [
+              const Align(
+                alignment: Alignment.centerRight,
+                child: Text('نبرة الصوت',
+                    style: TextStyle(fontWeight: FontWeight.bold)),
+              ),
               const SizedBox(height: 6),
               SegmentedButton<VoicePersona>(
+                style: SegmentedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
+                  textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
+                ),
                 segments: const [
                   ButtonSegment(
                       value: VoicePersona.engineer,
@@ -7928,11 +11012,18 @@ class _AdvisorState extends State<AdvisorPage> {
                   await _speak('أهلًا بيك في حصاد', force: true);
                 },
               ),
-              const SizedBox(height: 10),
-              const Text('سرعة القراءة',
-                  style: TextStyle(fontWeight: FontWeight.bold)),
+              const SizedBox(height: 14),
+              const Align(
+                alignment: Alignment.centerRight,
+                child: Text('سرعة القراءة',
+                    style: TextStyle(fontWeight: FontWeight.bold)),
+              ),
               const SizedBox(height: 6),
               SegmentedButton<SpeechSpeed>(
+                style: SegmentedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
+                  textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
+                ),
                 segments: const [
                   ButtonSegment(
                       value: SpeechSpeed.slow,
@@ -7954,21 +11045,25 @@ class _AdvisorState extends State<AdvisorPage> {
                   await prefs.setString('advisor_speech_speed', speechSpeed.id);
                 },
               ),
-              if (deviceVoices.isNotEmpty)
+              if (deviceVoices.isNotEmpty) ...[
+                const SizedBox(height: 14),
                 DropdownButtonFormField<String?>(
+                  isExpanded: true,
                   value: deviceVoices.any((v) => v['name'] == selectedVoiceName)
                       ? selectedVoiceName
                       : null,
                   decoration: const InputDecoration(
-                    labelText: 'صوت الجهاز (بديل عند تعذر الصوت عالي الجودة)',
-                    helperText: 'الأساسي صوت عالي الجودة من الخادم بالنبرة المختارة',
+                    labelText: 'صوت الجهاز (بديل)',
+                    helperText: 'يُستخدم عند تعذر الصوت عالي الجودة',
                   ),
                   items: [
                     const DropdownMenuItem<String?>(
                         value: null, child: Text('تلقائي')),
                     for (final v in deviceVoices)
                       DropdownMenuItem<String?>(
-                          value: v['name'], child: Text(v['label']!)),
+                          value: v['name'],
+                          child: Text(v['label']!,
+                              maxLines: 1, overflow: TextOverflow.ellipsis)),
                   ],
                   onChanged: (v) async {
                     setState(() => selectedVoiceName = v);
@@ -7981,6 +11076,9 @@ class _AdvisorState extends State<AdvisorPage> {
                     await _speak('أهلًا بيك في حصاد', force: true);
                   },
                 ),
+              ],
+                ],
+              ),
             ],
           ),
         ),

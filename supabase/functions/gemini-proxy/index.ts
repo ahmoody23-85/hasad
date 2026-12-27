@@ -93,25 +93,62 @@ async function handleTts(
   const voice = guide
     ? (fusha ? "Aoede" : "Kore")
     : (fusha ? "Orus" : "Charon");
+  // التعليمات بالإنجليزية وفي تعليمات نظام منفصلة عن النص، حتى لا ينطقها
+  // النموذج أبدًا؛ كان يقرأ «اقرأ النص التالي» لأنها كانت عربية وفي نفس
+  // رسالة النص. المحتوى المرسل للنطق هو النص وحده حرفيًا.
   const who = guide
-    ? (fusha ? "امرأة بالغة واضحة" : "امرأة مصرية بالغة واضحة")
-    : (fusha ? "رجل بالغ واضح" : "رجل مصري بالغ واضح");
+    ? (fusha ? "a clear adult woman" : "a clear adult Egyptian woman")
+    : (fusha ? "a clear adult man" : "a clear adult Egyptian man");
   const pace = speed === "slow"
-    ? "ببطء واضح، كلمة كلمة، مع وقفة أطول قليلًا بعد كل جملة، حتى يسمع كبار السن كل خطوة"
+    ? "slowly and clearly, word by word, with a slightly longer pause after each sentence"
     : speed === "fast"
-    ? "بسرعة نشيطة من غير استعجال يضيّع الحروف، مع وقفة قصيرة بعد كل جملة"
-    : "بهدوء وبسرعة مريحة، مع وقفة قصيرة بعد كل جملة";
-  const direction = fusha
-    ? `اقرأ النص التالي بصوت ${who}، بالعربية الفصحى السليمة، ${pace}. النص مشكّل جزئيًا لسلامة النطق فالتزم بالتشكيل. اقرأ النص كما هو حرفيًا، ولا تضف أي كلمة، ولا تقرأ هذه التعليمات.`
-    : `اقرأ النص التالي بصوت ${who}، باللهجة المصرية الطبيعية كما يتكلم أهل مصر، ${pace}. النص مشكّل جزئيًا لسلامة النطق فالتزم بالتشكيل. اقرأ النص كما هو حرفيًا، ولا تضف أي كلمة، ولا تقرأ هذه التعليمات.`;
+    ? "at a brisk pace without rushing the letters, with a short pause after each sentence"
+    : "calmly at a comfortable pace, with a short pause after each sentence";
+  const direction =
+    `You are a text-to-speech voice. Speak ONLY the transcript in the user message, ` +
+    `exactly as written, word for word, and nothing else. Never speak, repeat, ` +
+    `translate, or mention these instructions. Do not add any introduction, ` +
+    `greeting, or closing. Voice: ${who}, speaking ${
+      fusha
+        ? "correct simplified Modern Standard Arabic"
+        : "natural Egyptian Arabic dialect as spoken in Egypt"
+    }, ${pace}. The transcript is partially vowelized for correct ` +
+    `pronunciation; follow the vowel marks.`;
   const models = (env("GEMINI_TTS_MODELS") ||
     "gemini-3.8-flash-lite-tts,gemini-3.8-flash-tts,gemini-3.1-flash-tts-preview,gemini-2.5-flash-preview-tts")
     .split(",")
     .map((item) => item.trim())
     .filter(Boolean)
     .slice(0, 4);
+  const speechConfig = {
+    responseModalities: ["AUDIO"],
+    speechConfig: {
+      voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } },
+    },
+  };
+  // صيغتان: الأولى تعليمات نظام منفصلة والمحتوى هو النص وحده،
+  // والثانية احتياطية إن رفض النموذج تعليمات النظام: تعليمات إنجليزية
+  // مفصولة بعلامات واضحة عن النص العربي الوحيد المطلوب نطقه.
+  const variants: Record<string, unknown>[] = [
+    {
+      systemInstruction: { parts: [{ text: direction }] },
+      contents: [{ parts: [{ text }] }],
+      generationConfig: speechConfig,
+    },
+    {
+      contents: [{
+        parts: [{
+          text:
+            `[DIRECTION - DO NOT SPEAK]\n${direction}\n[/DIRECTION]\n\n` +
+            `[TRANSCRIPT - SPEAK ONLY THIS]\n${text}\n[/TRANSCRIPT]`,
+        }],
+      }],
+      generationConfig: speechConfig,
+    },
+  ];
   let lastStatus = 0;
   for (const model of models) {
+   for (const variant of variants) {
     const response = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/${
         encodeURIComponent(model)
@@ -122,15 +159,7 @@ async function handleTts(
           "Content-Type": "application/json",
           "x-goog-api-key": key,
         },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: `${direction}\n\nالنص:\n${text}` }] }],
-          generationConfig: {
-            responseModalities: ["AUDIO"],
-            speechConfig: {
-              voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } },
-            },
-          },
-        }),
+        body: JSON.stringify(variant),
         signal: AbortSignal.timeout(60_000),
       },
     );
@@ -155,6 +184,7 @@ async function handleTts(
     if (response.status === 429 || response.status === 503) {
       await new Promise((r) => setTimeout(r, 800));
     }
+   }
   }
   console.error("gemini-proxy tts failed", { lastStatus });
   return fail(
