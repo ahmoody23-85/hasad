@@ -3372,7 +3372,7 @@ class _HeroCard extends StatelessWidget {
             children: [
               Container(
                 width: 56,
-                height: 56,
+                height: 44,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
                   gradient: const LinearGradient(
@@ -5673,7 +5673,7 @@ class _LibraryPageState extends State<LibraryPage> {
                           child: Image.memory(
                             imagesForPlant(plant.name).first.bytes,
                             width: 56,
-                            height: 56,
+                            height: 44,
                             fit: BoxFit.cover,
                           ),
                         ),
@@ -7890,25 +7890,25 @@ class _AdvisorState extends State<AdvisorPage> {
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+          padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
           child: Card(
             color: const Color(0xFFEAF5EA),
             child: Padding(
-              padding: const EdgeInsets.all(18),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               child: Row(
                 children: [
                   Container(
-                    width: 64,
-                    height: 64,
+                    width: 40,
+                    height: 40,
                     decoration: BoxDecoration(
                       gradient:
                           const LinearGradient(colors: [green, freshGreen]),
-                      borderRadius: BorderRadius.circular(20),
+                      borderRadius: BorderRadius.circular(14),
                     ),
                     child: const Icon(Icons.chat_bubble,
-                        color: Colors.white, size: 34),
+                        color: Colors.white, size: 22),
                   ),
-                  const SizedBox(width: 14),
+                  const SizedBox(width: 10),
                   const Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -7916,11 +7916,11 @@ class _AdvisorState extends State<AdvisorPage> {
                         Text(
                           'طبيب الحقل الصوتي',
                           style: TextStyle(
-                              fontSize: 21, fontWeight: FontWeight.w900),
+                              fontSize: 17, fontWeight: FontWeight.w900),
                         ),
                         Text(
                           'اتكلم بالمصري. واسمع الرد بكلام بسيط.',
-                          style: TextStyle(color: muted),
+                          style: TextStyle(color: muted, fontSize: 12),
                         ),
                       ],
                     ),
@@ -7931,7 +7931,7 @@ class _AdvisorState extends State<AdvisorPage> {
           ),
         ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+          padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
           child: Row(
             children: [
               Expanded(
@@ -7939,7 +7939,7 @@ class _AdvisorState extends State<AdvisorPage> {
                   onPressed: loading ? null : _toggleListen,
                   style: FilledButton.styleFrom(
                     backgroundColor: listening ? Colors.red : green,
-                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    padding: const EdgeInsets.symmetric(vertical: 10),
                   ),
                   icon: Icon(listening ? Icons.stop : Icons.mic),
                   label:
@@ -7969,14 +7969,22 @@ class _AdvisorState extends State<AdvisorPage> {
         ),
         if (voiceMessage != null)
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
             child: Text(voiceMessage!,
                 style: const TextStyle(color: Color(0xFF9A7418), height: 1.6)),
           ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+          padding: const EdgeInsets.fromLTRB(12, 2, 12, 0),
+          child: ExpansionTile(
+            tilePadding: EdgeInsets.zero,
+            childrenPadding: const EdgeInsets.only(bottom: 6),
+            dense: true,
+            title: const Text('اللهجة والصوت',
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+            subtitle: Text(
+              '${dialect == 'fusha' ? 'فصحى' : 'مصري'} · ${persona.label} · سرعة ${speechSpeed.label}',
+              style: const TextStyle(color: muted, fontSize: 12),
+            ),
             children: [
               SegmentedButton<String>(
                 style: SegmentedButton.styleFrom(
@@ -8000,24 +8008,7 @@ class _AdvisorState extends State<AdvisorPage> {
                   await prefs.setString('advisor_dialect', dialect);
                 },
               ),
-              const SizedBox(height: 6),
-              Text(
-                dialect == 'fusha'
-                    ? 'الرد بالفصحى السليمة وبصوت عالي الجودة.'
-                    : 'الرد بالمصري السليم وبصوت عالي الجودة.',
-                style: const TextStyle(color: muted, fontSize: 13),
-              ),
-              const SizedBox(height: 8),
-              ExpansionTile(
-                tilePadding: EdgeInsets.zero,
-                childrenPadding: const EdgeInsets.only(bottom: 8),
-                title: const Text('إعدادات الصوت',
-                    style: TextStyle(fontWeight: FontWeight.bold)),
-                subtitle: Text(
-                  '${persona.label} · سرعة ${speechSpeed.label}',
-                  style: const TextStyle(color: muted, fontSize: 13),
-                ),
-                children: [
+              const SizedBox(height: 10),
               const Align(
                 alignment: Alignment.centerRight,
                 child: Text('نبرة الصوت',
@@ -8112,14 +8103,12 @@ class _AdvisorState extends State<AdvisorPage> {
                   },
                 ),
               ],
-                ],
-              ),
             ],
           ),
         ),
         if (widget.onScan != null)
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            padding: const EdgeInsets.fromLTRB(12, 2, 12, 0),
             child: OutlinedButton.icon(
               onPressed: widget.onScan,
               icon: const Icon(Icons.camera_alt_outlined),
@@ -8127,12 +8116,12 @@ class _AdvisorState extends State<AdvisorPage> {
             ),
           ),
         SizedBox(
-          height: 56,
+          height: 44,
           child: SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             physics: const BouncingScrollPhysics(
                 parent: AlwaysScrollableScrollPhysics()),
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
             child: Row(
               children: [
                 for (final preset in [
@@ -8157,7 +8146,7 @@ class _AdvisorState extends State<AdvisorPage> {
         Expanded(
           child: ListView.builder(
             controller: _messagesScroll,
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+            padding: const EdgeInsets.fromLTRB(12, 6, 12, 12),
             itemCount: messages.length + (loading ? 1 : 0),
             itemBuilder: (context, i) {
               if (loading && i == messages.length) {
@@ -8179,8 +8168,8 @@ class _AdvisorState extends State<AdvisorPage> {
                       copyHasadText(context, message['text'] ?? ''),
                   child: Container(
                   constraints: BoxConstraints(
-                    maxWidth: (MediaQuery.of(context).size.width * .82)
-                        .clamp(220.0, 330.0),
+                    maxWidth: (MediaQuery.of(context).size.width * .90)
+                        .clamp(240.0, 380.0),
                   ),
                   margin: const EdgeInsets.only(bottom: 10),
                   padding: const EdgeInsets.all(14),
@@ -8198,7 +8187,8 @@ class _AdvisorState extends State<AdvisorPage> {
                         message['text'] ?? '',
                         style: TextStyle(
                           color: farmer ? Colors.white : ink,
-                          height: 1.65,
+                          fontSize: 16,
+                          height: 1.7,
                         ),
                       ),
                       Row(
@@ -8230,7 +8220,7 @@ class _AdvisorState extends State<AdvisorPage> {
           ),
         ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
           child: Row(
             children: [
               Expanded(
