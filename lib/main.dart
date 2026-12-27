@@ -2188,8 +2188,7 @@ class SupabaseService {
               Uri.parse('$supabaseUrl/rest/v1/sync_outbox'),
               headers: {
                 ..._headers,
-                'Authorization': 'Bearer $bearer',
-              'x-hasad-guest-id': guestId,
+                'Authorization': 'Bearer $token',
                 'Prefer': 'return=minimal',
               },
               body: jsonEncode({
@@ -2259,8 +2258,7 @@ class SupabaseService {
             Uri.parse('$supabaseUrl/rest/v1/account_deletion_requests'),
             headers: {
               ..._headers,
-              'Authorization': 'Bearer $bearer',
-              'x-hasad-guest-id': guestId,
+              'Authorization': 'Bearer $token',
               'Prefer': 'return=minimal',
             },
             body: jsonEncode({'owner_id': ownerId, 'status': 'pending'}),
@@ -2309,8 +2307,7 @@ class SupabaseService {
           Uri.parse('$supabaseUrl/rest/v1/profiles'),
           headers: {
             ..._headers,
-            'Authorization': 'Bearer $bearer',
-              'x-hasad-guest-id': guestId,
+            'Authorization': 'Bearer $token',
             'Prefer': 'resolution=merge-duplicates',
           },
           body: jsonEncode({
