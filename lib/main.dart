@@ -337,6 +337,18 @@ class HasadApp extends StatelessWidget {
           ),
         ),
       ),
+      builder: (context, child) {
+        final media = MediaQuery.of(context);
+        return MediaQuery(
+          data: media.copyWith(
+            textScaler: media.textScaler.clamp(
+              minScaleFactor: 0.9,
+              maxScaleFactor: 1.35,
+            ),
+          ),
+          child: SelectionArea(child: child ?? const SizedBox.shrink()),
+        );
+      },
       home: const Shell(),
     );
   }
@@ -2959,6 +2971,7 @@ class _HomePageState extends State<HomePage> {
                 ? const _EmptyCard(text: 'لا توجد محاصيل مطابقة للبحث.')
                 : ListView.separated(
                     scrollDirection: Axis.horizontal,
+                    physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
                     itemCount: crops.length,
                     separatorBuilder: (_, index) => const SizedBox(width: 12),
                     itemBuilder: (context, i) => _CropCard(crop: crops[i]),
@@ -3288,6 +3301,7 @@ class _FieldStatusStrip extends StatelessWidget {
                   .clamp(0, 44),
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
+            physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
             itemCount: fields.length,
             separatorBuilder: (_, __) => const SizedBox(width: 10),
             itemBuilder: (context, i) {
@@ -3646,6 +3660,7 @@ class _WeatherCard extends StatelessWidget {
                 height: 84,
                 child: ListView.separated(
                   scrollDirection: Axis.horizontal,
+                  physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
                   itemCount: forecast.length,
                   separatorBuilder: (_, __) => const SizedBox(width: 8),
                   itemBuilder: (context, i) {
@@ -5456,6 +5471,7 @@ class PlantDetailPage extends StatelessWidget {
                 height: 150,
                 child: ListView.separated(
                   scrollDirection: Axis.horizontal,
+                  physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
                   itemCount: imagesForPlant(plant.name).length - 1,
                   separatorBuilder: (context, index) =>
                       const SizedBox(width: 10),
@@ -7170,6 +7186,7 @@ class _CalculatorState extends State<CalculatorPage> {
             Card(
               child: SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
+                physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
                 child: DataTable(
                   columns: const [
                     DataColumn(label: Text('الأسبوع')),
