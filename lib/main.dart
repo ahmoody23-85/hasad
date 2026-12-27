@@ -2888,9 +2888,13 @@ class _HomePageState extends State<HomePage> {
       child: ListView(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 40),
         children: [
-          // الفكرة الأساسية أولًا: البحث بالصورة على قمة الواجهة،
+          // الفكرة الأساسية أولًا: البحث بالصورة وطبيب الحقل الصوتي
+          // جنبًا إلى جنب على قمة الواجهة وبنفس الأهمية البصرية،
           // والطقس ودرجات الحرارة في موضع ثانوي أسفل.
-          _ScanHeroCard(onScan: () => widget.onNavigate(2)),
+          _TopHeroPair(
+            onScan: () => widget.onNavigate(2),
+            onDoctor: () => widget.onNavigate(3),
+          ),
           const SizedBox(height: 16),
           Container(
             decoration: _raised3D(radius: 18),
@@ -3265,10 +3269,73 @@ class _HomePageState extends State<HomePage> {
 }
 
 
-/// قسم الفحص بالصورة البارز على قمة الواجهة: الفكرة الأساسية للتطبيق.
-class _ScanHeroCard extends StatelessWidget {
+/// قمة الواجهة: البحث بالصورة وطبيب الحقل الصوتي جنبًا إلى جنب
+/// وبنفس الأهمية البصرية والحجم، من غير تداخل على الشاشة الضيقة.
+class _TopHeroPair extends StatelessWidget {
   final VoidCallback onScan;
-  const _ScanHeroCard({required this.onScan});
+  final VoidCallback onDoctor;
+  const _TopHeroPair({required this.onScan, required this.onDoctor});
+
+  @override
+  Widget build(BuildContext context) {
+    return IntrinsicHeight(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(
+            child: _HeroCard(
+              icon: Icons.center_focus_strong,
+              title: 'ابحث بالصورة',
+              subtitle: 'صوّر النبات أو الإصابة واعرف اسمها وحالتها وعلاجها',
+              primaryLabel: 'صوّر الآن',
+              primaryIcon: Icons.photo_camera_outlined,
+              onPrimary: onScan,
+              secondaryLabel: 'اختر صورة',
+              secondaryIcon: Icons.photo_library_outlined,
+              onSecondary: onScan,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: _HeroCard(
+              icon: Icons.mic,
+              title: 'طبيب الحقل الصوتي',
+              subtitle: 'اتكلم بالمصري أو الفصحى واسمع الرد بصوت مهندس زراعي',
+              primaryLabel: 'دوس واتكلم',
+              primaryIcon: Icons.mic,
+              onPrimary: onDoctor,
+              secondaryLabel: 'اكتب سؤالك',
+              secondaryIcon: Icons.edit_note_outlined,
+              onSecondary: onDoctor,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _HeroCard extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final String primaryLabel;
+  final IconData primaryIcon;
+  final VoidCallback onPrimary;
+  final String secondaryLabel;
+  final IconData secondaryIcon;
+  final VoidCallback onSecondary;
+  const _HeroCard({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.primaryLabel,
+    required this.primaryIcon,
+    required this.onPrimary,
+    required this.secondaryLabel,
+    required this.secondaryIcon,
+    required this.onSecondary,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -3291,7 +3358,7 @@ class _ScanHeroCard extends StatelessWidget {
           ),
         ),
         Container(
-          padding: const EdgeInsets.fromLTRB(16, 18, 16, 16),
+          padding: const EdgeInsets.fromLTRB(12, 16, 12, 14),
           decoration: _raised3D(
             radius: 24,
             gradient: const LinearGradient(
@@ -3303,95 +3370,83 @@ class _ScanHeroCard extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                children: [
-                  Container(
-                    width: 64,
-                    height: 64,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      gradient: const LinearGradient(
-                        begin: Alignment.topRight,
-                        end: Alignment.bottomLeft,
-                        colors: [Color(0xFFFFF3C4), Color(0xFFDCEEDC)],
-                      ),
-                      border: Border.all(color: warmGold.withOpacity(.8)),
-                      boxShadow: const [
-                        BoxShadow(
-                            color: Color(0x55000000),
-                            blurRadius: 10,
-                            offset: Offset(0, 6)),
-                      ],
-                    ),
-                    child: const Icon(Icons.center_focus_strong,
-                        color: green, size: 34),
+              Container(
+                width: 56,
+                height: 56,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: const LinearGradient(
+                    begin: Alignment.topRight,
+                    end: Alignment.bottomLeft,
+                    colors: [Color(0xFFFFF3C4), Color(0xFFDCEEDC)],
                   ),
-                  const SizedBox(width: 14),
-                  const Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'ابحث بالصورة',
-                          style: TextStyle(
-                            fontSize: 24,
-                            height: 1.25,
-                            fontWeight: FontWeight.w900,
-                            color: ink,
-                          ),
-                        ),
-                        SizedBox(height: 4),
-                        Text(
-                          'صوّر النبات أو الإصابة واعرف اسمها وحالتها وعلاجها',
-                          style: TextStyle(
-                            fontSize: 13.5,
-                            height: 1.45,
-                            fontWeight: FontWeight.w700,
-                            color: Color(0xFF40513F),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
+                  border: Border.all(color: warmGold.withOpacity(.8)),
+                  boxShadow: const [
+                    BoxShadow(
+                        color: Color(0x55000000),
+                        blurRadius: 10,
+                        offset: Offset(0, 6)),
+                  ],
+                ),
+                child: Icon(icon, color: green, size: 30),
               ),
-              const SizedBox(height: 16),
-              Row(
-                children: [
-                  Expanded(
-                    child: FilledButton.icon(
-                      onPressed: onScan,
-                      icon: const Icon(Icons.photo_camera_outlined),
-                      label: const Text('صوّر الآن'),
-                      style: FilledButton.styleFrom(
-                        backgroundColor: green,
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                        textStyle: const TextStyle(
-                            fontSize: 16, fontWeight: FontWeight.w900),
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(16)),
-                      ),
-                    ),
+              const SizedBox(height: 10),
+              Text(
+                title,
+                style: const TextStyle(
+                  fontSize: 19,
+                  height: 1.25,
+                  fontWeight: FontWeight.w900,
+                  color: ink,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Expanded(
+                child: Text(
+                  subtitle,
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    height: 1.45,
+                    fontWeight: FontWeight.w700,
+                    color: Color(0xFF40513F),
                   ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: onScan,
-                      icon: const Icon(Icons.photo_library_outlined),
-                      label: const Text('اختر صورة'),
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: green,
-                        side: const BorderSide(color: green, width: 1.6),
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                        textStyle: const TextStyle(
-                            fontSize: 16, fontWeight: FontWeight.w900),
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(16)),
-                      ),
-                    ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  onPressed: onPrimary,
+                  icon: Icon(primaryIcon, size: 20),
+                  label: Text(primaryLabel),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: green,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    textStyle: const TextStyle(
+                        fontSize: 15, fontWeight: FontWeight.w900),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14)),
                   ),
-                ],
+                ),
+              ),
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: onSecondary,
+                  icon: Icon(secondaryIcon, size: 20),
+                  label: Text(secondaryLabel),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: green,
+                    side: const BorderSide(color: green, width: 1.6),
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    textStyle: const TextStyle(
+                        fontSize: 15, fontWeight: FontWeight.w900),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14)),
+                  ),
+                ),
               ),
             ],
           ),
