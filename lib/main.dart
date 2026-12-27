@@ -39,10 +39,11 @@ String get aiProxyUrl => _aiProxyUrlEnv.trim().isNotEmpty
 bool get aiServiceConfigured => true;
 // Ordered from fastest/cheapest to stronger multimodal models.
 const geminiModels = <String>[
-  'gemini-3.1-flash-lite',
   'gemini-3.5-flash-lite',
-  'gemini-3.6-flash',
+  'gemini-3.1-flash-lite',
   'gemini-3.8-flash',
+  'gemini-3.6-flash',
+  'gemini-4-hydrogen',
 ];
 
 /// يجهّز الرد للنطق بلغة سهلة على المزارع.
@@ -88,9 +89,15 @@ String simpleSpokenArabic(String text) {
 }
 
 class GeminiException implements Exception {
-  GeminiException(this.message, {this.isConnectivity = false});
+  GeminiException(this.message,
+      {this.isConnectivity = false, this.statusCode, this.code});
   final String message;
   final bool isConnectivity;
+  final int? statusCode;
+  final String? code;
+  bool get isAuth => statusCode == 401 || code == 'unauthorized';
+  bool get isBusy =>
+      statusCode == 429 || statusCode == 502 || statusCode == 503;
   @override
   String toString() => message;
 }
@@ -105,6 +112,9 @@ String geminiErrorMessage(http.Response response) {
         final status = error['status']?.toString().trim() ?? '';
         final message = error['message']?.toString().trim() ?? '';
         detail = [status, message].where((e) => e.isNotEmpty).join(': ');
+      } else {
+        // صيغة الخادم الوسيط: {code, message}
+        detail = data['message']?.toString().trim() ?? '';
       }
     }
   } catch (_) {
@@ -112,10 +122,12 @@ String geminiErrorMessage(http.Response response) {
   }
   if (detail.length > 220) detail = '${detail.substring(0, 220)}…';
   final hint = switch (response.statusCode) {
-    400 => 'طلب غير صالح أو مفتاح غير مقبول.',
-    401 || 403 => 'تحقق أن المفتاح غير ملغي ومسموح له باستخدام Gemini API.',
+    400 => 'طلب غير صالح.',
+    401 => 'انتهت جلسة الدخول. سجّل الدخول تاني من حسابي.',
+    403 => 'الخدمة مش مسموحة للحساب ده دلوقتي.',
     404 => 'النموذج غير متاح لهذا المشروع.',
-    429 => 'تم تجاوز حد الاستخدام أو الحصة.',
+    429 => 'وصلنا لحد الاستخدام المؤقت. استنى دقيقة وجرّب تاني.',
+    502 || 503 => 'خدمة الذكاء مشغولة دلوقتي. استنى شوية وجرّب تاني.',
     _ => 'حاول مرة أخرى بعد قليل.',
   };
   return 'خطأ Gemini (${response.statusCode}): $hint${detail.isEmpty ? '' : '\n$detail'}';
@@ -149,12 +161,18 @@ String geminiText(http.Response response) {
 }
 
 Future<String> geminiGenerate(Map<String, dynamic> body) async {
-  {
-    final token = await SupabaseService().accessToken();
-    if (token == null) {
-      throw GeminiException(
-        'سجّل الدخول أولًا لاستخدام خدمة الذكاء الآمنة. إن لم تكن الحسابات مفعّلة بعد فالخدمة تنتظر تفعيل الخادم.',
-      );
+  final token = await SupabaseService().accessToken();
+  if (token == null) {
+    throw GeminiException(
+      'انتهت جلسة الدخول. سجّل الدخول تاني من حسابي عشان طبيب الحقل والفحص يشتغلوا.',
+      statusCode: 401,
+      code: 'unauthorized',
+    );
+  }
+  GeminiException? lastError;
+  for (var attempt = 0; attempt < 3; attempt++) {
+    if (attempt > 0) {
+      await Future<void>.delayed(Duration(seconds: attempt * 3));
     }
     try {
       final response = await http
@@ -169,7 +187,13 @@ Future<String> geminiGenerate(Map<String, dynamic> body) async {
           )
           .timeout(const Duration(seconds: 60));
       if (response.statusCode != 200) {
-        throw GeminiException(geminiErrorMessage(response));
+        String? code;
+        try {
+          final d = jsonDecode(response.body);
+          if (d is Map<String, dynamic>) code = d['code']?.toString();
+        } catch (_) {}
+        throw GeminiException(geminiErrorMessage(response),
+            statusCode: response.statusCode, code: code);
       }
       final decoded = jsonDecode(response.body);
       if (decoded is Map<String, dynamic>) {
@@ -178,6 +202,10 @@ Future<String> geminiGenerate(Map<String, dynamic> body) async {
         if (decoded['candidates'] is List) return geminiText(response);
       }
       throw GeminiException('رجعت خدمة الذكاء باستجابة غير مفهومة.');
+    } on GeminiException catch (e) {
+      lastError = e;
+      // أعد المحاولة تلقائيًا عند الانشغال أو حد المعدل فقط.
+      if (!e.isBusy) rethrow;
     } on SocketException {
       throw GeminiException(
         'تعذر الاتصال بالإنترنت. تأكد من الشبكة ثم حاول مرة أخرى.',
@@ -189,12 +217,16 @@ Future<String> geminiGenerate(Map<String, dynamic> body) async {
         isConnectivity: true,
       );
     } on TimeoutException {
-      throw GeminiException(
+      lastError = GeminiException(
         'انتهت مهلة الاتصال بخدمة الذكاء. حاول مرة أخرى.',
         isConnectivity: true,
+        statusCode: 503,
       );
     }
   }
+  throw lastError ??
+      GeminiException('خدمة الذكاء مشغولة دلوقتي. استنى شوية وجرّب تاني.',
+          statusCode: 503);
 }
 
 const supabaseUrl = String.fromEnvironment(
@@ -1932,22 +1964,67 @@ class SupabaseService {
         : DateTime.now().millisecondsSinceEpoch ~/ 1000 +
             (expiresIn is num ? expiresIn.toInt() : 3600);
     await prefs.setInt('supabase_expires_at', expiry);
+    final refresh = session['refresh_token']?.toString();
+    if (refresh != null && refresh.isNotEmpty) {
+      await _writeSecure('supabase_refresh_token', refresh);
+    }
     if (user?['id'] != null) {
       await prefs.setString('profile_id', user!['id'].toString());
     }
-    // لا نحفظ refresh token في SharedPreferences غير المشفرة؛ عند انتهاء
-    // الجلسة يسجل المزارع الدخول مجددًا حتى يضاف تخزين آمن قبل النشر.
+    // رمز التجديد محفوظ في التخزين الآمن (Keystore) فقط، لا في
+    // SharedPreferences، حتى لا تنتهي الجلسة كل ساعة.
+  }
+
+  Future<void> _writeSecure(String key, String value) async {
+    if (Platform.isAndroid) {
+      await _secureChannel
+          .invokeMethod<bool>('write', {'key': key, 'value': value});
+    } else {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(key, value);
+    }
+  }
+
+  Future<String?> _readSecure(String key) async {
+    if (Platform.isAndroid) {
+      try {
+        return await _secureChannel
+            .invokeMethod<String>('read', {'key': key});
+      } catch (_) {
+        return null;
+      }
+    }
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString(key);
   }
 
   Future<String?> accessToken() async {
     final prefs = await SharedPreferences.getInstance();
     final token = await _readAccessToken();
     final expiry = prefs.getInt('supabase_expires_at') ?? 0;
-    if (token == null ||
-        expiry <= DateTime.now().millisecondsSinceEpoch ~/ 1000 + 30) {
-      return null;
+    if (token != null &&
+        expiry > DateTime.now().millisecondsSinceEpoch ~/ 1000 + 30) {
+      return token;
     }
-    return token;
+    // الجلسة انتهت: جدّدها تلقائيًا برمز التجديد المحفوظ آمنًا.
+    final refresh = await _readSecure('supabase_refresh_token');
+    if (refresh == null || refresh.isEmpty || !isConfigured) return null;
+    try {
+      final response = await http
+          .post(
+            Uri.parse('$supabaseUrl/auth/v1/token?grant_type=refresh_token'),
+            headers: _headers,
+            body: jsonEncode({'refresh_token': refresh}),
+          )
+          .timeout(const Duration(seconds: 20));
+      if (response.statusCode != 200) return null;
+      final data = jsonDecode(response.body);
+      if (data is Map<String, dynamic>) {
+        await _saveSession(data);
+        return await _readAccessToken();
+      }
+    } catch (_) {}
+    return null;
   }
 
   Future<bool> get hasSession async => await accessToken() != null;
@@ -1968,6 +2045,14 @@ class SupabaseService {
     await _deleteAccessToken();
     await prefs.remove('supabase_expires_at');
     await prefs.remove('profile_id');
+    if (Platform.isAndroid) {
+      try {
+        await _secureChannel.invokeMethod<bool>(
+            'delete', {'key': 'supabase_refresh_token'});
+      } catch (_) {}
+    } else {
+      await prefs.remove('supabase_refresh_token');
+    }
   }
 
   Future<void> queueSync(String kind, Map<String, dynamic> payload) async {
@@ -7113,6 +7198,9 @@ class _AdvisorState extends State<AdvisorPage> {
   bool listening = false;
   bool voiceMode = true;
   bool speaking = false;
+  String dialect = 'egyptian'; // egyptian | fusha
+  String? selectedVoiceName;
+  List<Map<String, String>> deviceVoices = [];
   String? voiceMessage;
   List<Map<String, String>> messages = [
     {
@@ -7143,6 +7231,8 @@ class _AdvisorState extends State<AdvisorPage> {
       final clean = simpleSpokenArabic(text);
       final ok = await _ttsChannel.invokeMethod<bool>('speak', {
         'text': clean,
+        'dialect': dialect,
+        if (selectedVoiceName != null) 'voiceName': selectedVoiceName,
       });
       if (ok != true && mounted) {
         setState(() => voiceMessage =
@@ -7248,6 +7338,22 @@ class _AdvisorState extends State<AdvisorPage> {
 
   Future<void> _load() async {
     final prefs = await SharedPreferences.getInstance();
+    dialect = prefs.getString('advisor_dialect') ?? 'egyptian';
+    selectedVoiceName = prefs.getString('advisor_voice_name');
+    try {
+      final raw = await _ttsChannel.invokeListMethod<dynamic>('listVoices');
+      if (raw != null) {
+        deviceVoices = raw
+            .whereType<Map<dynamic, dynamic>>()
+            .map((v) => {
+                  'name': v['name']?.toString() ?? '',
+                  'label': v['label']?.toString() ?? '',
+                })
+            .where((v) => v['name']!.isNotEmpty)
+            .toList();
+      }
+    } catch (_) {}
+    if (mounted) setState(() {});
     final saved = prefs.getStringList('advisor_messages') ?? [];
     if (saved.isEmpty || !mounted) return;
     final loaded = <Map<String, String>>[];
@@ -7304,11 +7410,12 @@ class _AdvisorState extends State<AdvisorPage> {
     }
     try {
       final answer = await geminiGenerate({
-        'system_instruction': {
+        'systemInstruction': {
           'parts': [
             {
-              'text':
-                  'أنت طبيب حقل مصري. بتكلم مزارع بسيط في الغيط. رد بالمصري السهل جدًا. استخدم كلمات المزارع يعرفها. ممنوع الإنجليزي. ممنوع الفصحى الصعبة. ممنوع العناوين والجداول. الرد كله من جملتين لأربع جمل قصيرة. كل جملة فيها فكرة واحدة أو خطوة واحدة. كل جملة لا تزيد عن اثنتي عشرة كلمة. ابدأ بأهم حاجة يعملها. لو محتاج خطوات، قول ثلاث خطوات بالكتير. لو المعلومة ناقصة، اسأل سؤال واحد بس. لو الصورة هتوضح المشكلة، اطلب صورة قريبة للجزء التعبان. واطلب صورة لضهر الورقة كمان. لو فيه اسم مرض صعب، قوله مرة واحدة. وبعده اشرح شكله بكلمات سهلة. ما تقولش جرعة مبيد محددة. لو الخطر كبير أو أنت مش متأكد، قول له يراجع مهندس زراعي قريب منه.',
+              'text': dialect == 'fusha'
+                  ? 'أنت طبيب حقل. رد بالعربية الفصحى البسيطة الواضحة. ممنوع الإنجليزي. ممنوع العناوين والجداول. الرد من جملتين إلى أربع جمل قصيرة. كل جملة فكرة واحدة أو خطوة واحدة. ابدأ بأهم إجراء. ثلاث خطوات كحد أقصى. إذا نقصت المعلومة اسأل سؤالًا واحدًا. إذا كانت الصورة ستوضح المشكلة اطلب صورة قريبة للجزء المصاب وصورة لظهر الورقة. لا تذكر جرعة مبيد محددة. عند الخطر أو عدم التأكد انصح بمراجعة مهندس زراعي قريب.'
+                  : 'أنت طبيب حقل مصري. بتكلم مزارع بسيط في الغيط. رد بالمصري السهل جدًا. استخدم كلمات المزارع يعرفها. ممنوع الإنجليزي. ممنوع الفصحى الصعبة. ممنوع العناوين والجداول. الرد كله من جملتين لأربع جمل قصيرة. كل جملة فيها فكرة واحدة أو خطوة واحدة. كل جملة لا تزيد عن اثنتي عشرة كلمة. ابدأ بأهم حاجة يعملها. لو محتاج خطوات، قول ثلاث خطوات بالكتير. لو المعلومة ناقصة، اسأل سؤال واحد بس. لو الصورة هتوضح المشكلة، اطلب صورة قريبة للجزء التعبان. واطلب صورة لضهر الورقة كمان. لو فيه اسم مرض صعب، قوله مرة واحدة. وبعده اشرح شكله بكلمات سهلة. ما تقولش جرعة مبيد محددة. لو الخطر كبير أو أنت مش متأكد، قول له يراجع مهندس زراعي قريب منه.',
             },
           ],
         },
@@ -7333,15 +7440,19 @@ class _AdvisorState extends State<AdvisorPage> {
       });
       await _speak(answer);
       await addHistoryEvent('advisor', 'سؤال لطبيب الحقل الصوتي', text);
-    } on GeminiException catch (_) {
+    } on GeminiException catch (e) {
       if (mounted) {
+        final text = e.isAuth
+            ? 'انتهت جلسة الدخول. سجّل الدخول تاني من حسابي. وبعدين اسألني.'
+            : e.isConnectivity
+                ? 'النت مش واصل. شوف الشبكة. وجرّب تاني.'
+                : e.statusCode == 429
+                    ? 'وصلنا لحد الاستخدام المؤقت. استنى دقيقة. وجرّب تاني.'
+                    : 'الخدمة مشغولة دلوقتي. استنى شوية. وجرّب تاني.';
         setState(() {
           messages = [
             ...messages,
-            {
-              'role': 'advisor',
-              'text': 'الخدمة مشغولة دلوقتي. استنى شوية. وجرّب تاني.'
-            }
+            {'role': 'advisor', 'text': text}
           ];
         });
       }
@@ -7451,6 +7562,66 @@ class _AdvisorState extends State<AdvisorPage> {
             child: Text(voiceMessage!,
                 style: const TextStyle(color: Color(0xFF9A7418), height: 1.6)),
           ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              SegmentedButton<String>(
+                segments: const [
+                  ButtonSegment(
+                      value: 'egyptian',
+                      icon: Icon(Icons.record_voice_over),
+                      label: Text('مصري')),
+                  ButtonSegment(
+                      value: 'fusha',
+                      icon: Icon(Icons.menu_book_outlined),
+                      label: Text('فصحى')),
+                ],
+                selected: {dialect},
+                onSelectionChanged: (v) async {
+                  setState(() => dialect = v.first);
+                  final prefs = await SharedPreferences.getInstance();
+                  await prefs.setString('advisor_dialect', dialect);
+                },
+              ),
+              const SizedBox(height: 6),
+              Text(
+                dialect == 'fusha'
+                    ? 'الرد بالفصحى البسيطة وبصوت رجل إن وجد على الجهاز.'
+                    : 'الرد بالمصري وبصوت رجل إن وجد على الجهاز.',
+                style: const TextStyle(color: muted, fontSize: 13),
+              ),
+              if (deviceVoices.isNotEmpty)
+                DropdownButtonFormField<String?>(
+                  value: deviceVoices.any((v) => v['name'] == selectedVoiceName)
+                      ? selectedVoiceName
+                      : null,
+                  decoration: const InputDecoration(
+                    labelText: 'صوت الجهاز',
+                    helperText: 'الافتراضي: صوت رجل عربي إن وجد',
+                  ),
+                  items: [
+                    const DropdownMenuItem<String?>(
+                        value: null, child: Text('تلقائي (رجل إن وجد)')),
+                    for (final v in deviceVoices)
+                      DropdownMenuItem<String?>(
+                          value: v['name'], child: Text(v['label']!)),
+                  ],
+                  onChanged: (v) async {
+                    setState(() => selectedVoiceName = v);
+                    final prefs = await SharedPreferences.getInstance();
+                    if (v == null) {
+                      await prefs.remove('advisor_voice_name');
+                    } else {
+                      await prefs.setString('advisor_voice_name', v);
+                    }
+                    await _speak('أهلًا بيك في حصاد', force: true);
+                  },
+                ),
+            ],
+          ),
+        ),
         if (widget.onScan != null)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),

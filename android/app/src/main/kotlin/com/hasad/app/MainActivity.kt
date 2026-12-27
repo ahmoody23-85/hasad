@@ -106,19 +106,21 @@ class MainActivity : FlutterActivity() {
             metadata.contains("ar-eg") || metadata.contains("ar_eg")
     }
 
-    private fun voiceScore(voice: Voice): Int {
+    private fun voiceScore(voice: Voice, dialect: String = "egyptian"): Int {
         val egyptian = isEgyptianVoice(voice)
         val gender = detectVoiceGender(voice)
 
         // الأولوية المطلوبة: مصري رجالي، ثم عربي رجالي، ثم أي عربي واضح.
         // الصوت غير المعلن جنسه يسبق الصوت المعلن أنه نسائي، لكن لا ندّعي
         // أنه رجالي ما لم يعلن المحرك ذلك في الاسم أو الخصائص.
+        // مصري: مصري رجالي أولًا. فصحى: عربي رجالي غير مصري أولًا.
+        val preferredRegion = if (dialect == "fusha") !egyptian else egyptian
         var score = when {
-            egyptian && gender == VoiceGender.MALE -> 4000
+            preferredRegion && gender == VoiceGender.MALE -> 4000
             gender == VoiceGender.MALE -> 3000
-            egyptian && gender == VoiceGender.UNKNOWN -> 2000
+            preferredRegion && gender == VoiceGender.UNKNOWN -> 2000
             gender == VoiceGender.UNKNOWN -> 1000
-            egyptian -> 500
+            preferredRegion -> 500
             else -> 0
         }
 
@@ -134,7 +136,7 @@ class MainActivity : FlutterActivity() {
         return score
     }
 
-    private fun rankedArabicVoices(engine: TextToSpeech): List<Voice> {
+    private fun rankedArabicVoices(engine: TextToSpeech, dialect: String = "egyptian"): List<Voice> {
         val voices = try {
             engine.voices.orEmpty()
         } catch (_: Exception) {
@@ -148,22 +150,28 @@ class MainActivity : FlutterActivity() {
                     voice.features.orEmpty()
             }
             .sortedWith(
-                compareByDescending<Voice> { voiceScore(it) }
+                compareByDescending<Voice> { voiceScore(it, dialect) }
                     .thenByDescending { it.quality }
                     .thenBy { it.latency }
                     .thenBy { it.name.orEmpty() }
             )
     }
 
-    private fun configureArabicVoice(): Boolean {
+    private fun configureArabicVoice(
+        dialect: String = "egyptian",
+        voiceName: String? = null
+    ): Boolean {
         val engine = tts ?: return false
-        val egyptian = Locale("ar", "EG")
+        val egyptian = if (dialect == "fusha") Locale("ar") else Locale("ar", "EG")
         var languageResult = TextToSpeech.LANG_NOT_SUPPORTED
         var selectedVoice = false
 
         // اضبط لغة الصوت المرشح أولًا، ثم عيّن الصوت نفسه؛ فاستدعاء
         // setLanguage بعد setVoice قد يعيد المحرك إلى الصوت الافتراضي.
-        for (voice in rankedArabicVoices(engine)) {
+        val ranked = rankedArabicVoices(engine, dialect)
+        val ordered = if (voiceName.isNullOrBlank()) ranked
+            else ranked.sortedByDescending { it.name == voiceName }
+        for (voice in ordered) {
             val result = try {
                 engine.setLanguage(voice.locale)
             } catch (_: Exception) {
@@ -213,12 +221,14 @@ class MainActivity : FlutterActivity() {
                 when (call.method) {
                     "speak" -> {
                         val text = call.argument<String>("text")?.trim().orEmpty()
+                        val dialect = call.argument<String>("dialect") ?: "egyptian"
+                        val voiceName = call.argument<String>("voiceName")
                         if (!ttsReady || text.isBlank()) {
                             result.success(false)
                         } else {
                             // أعد ضبط العربية والسرعة قبل كل رد، فقد يغيّر
                             // المستخدم محرك الصوت أو إعداداته بين الردود.
-                            ttsReady = configureArabicVoice()
+                            ttsReady = configureArabicVoice(dialect, voiceName)
                             if (!ttsReady) {
                                 result.success(false)
                                 return@setMethodCallHandler
@@ -251,6 +261,26 @@ class MainActivity : FlutterActivity() {
                                 }
                             }
                             result.success(code == TextToSpeech.SUCCESS)
+                        }
+                    }
+                    "listVoices" -> {
+                        val engine = tts
+                        if (!ttsReady || engine == null) {
+                            result.success(emptyList<Map<String, String>>())
+                        } else {
+                            val list = rankedArabicVoices(engine).map { voice ->
+                                val gender = when (detectVoiceGender(voice)) {
+                                    VoiceGender.MALE -> "رجل"
+                                    VoiceGender.FEMALE -> "امرأة"
+                                    VoiceGender.UNKNOWN -> "غير معلن"
+                                }
+                                val region = if (isEgyptianVoice(voice)) "مصري" else "عربي"
+                                mapOf(
+                                    "name" to voice.name.orEmpty(),
+                                    "label" to "$region - $gender - ${voice.name.orEmpty()}"
+                                )
+                            }
+                            result.success(list)
                         }
                     }
                     "stop" -> {

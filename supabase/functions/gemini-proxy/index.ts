@@ -26,7 +26,16 @@ function extractText(data: Record<string, unknown>): string {
 
 serve(async (req) => {
   const user = await requireUser(req);
-  await rateLimit(user.id, "gemini-proxy", 30, 60);
+  try {
+    await rateLimit(user.id, "gemini-proxy", 30, 60);
+  } catch (error) {
+    // حد المعدل الحقيقي يوقف الطلب، أما عطل عدّاد المعدل نفسه
+    // (قاعدة بيانات/صلاحيات) فلا يحجب خدمة الذكاء عن المزارع.
+    if (error instanceof HttpError && error.status === 429) throw error;
+    console.error("rate limit check failed, continuing", {
+      message: error instanceof Error ? error.message.slice(0, 200) : "unknown",
+    });
+  }
   const key = env("GEMINI_API_KEY");
   if (!key) {
     return fail(
@@ -68,22 +77,26 @@ serve(async (req) => {
         : {}),
     },
   };
+  const systemInstruction = raw.systemInstruction ?? raw.system_instruction;
   if (
-    raw.system_instruction &&
-    typeof raw.system_instruction === "object" &&
-    !Array.isArray(raw.system_instruction)
+    systemInstruction &&
+    typeof systemInstruction === "object" &&
+    !Array.isArray(systemInstruction)
   ) {
-    safeRequest.system_instruction = raw.system_instruction;
+    safeRequest.systemInstruction = systemInstruction;
   }
 
   const models = (env("GEMINI_MODELS") ||
-    "gemini-3.1-flash-lite,gemini-3.5-flash-lite,gemini-3.6-flash,gemini-3.8-flash")
+    "gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3.8-flash,gemini-3.6-flash,gemini-4-hydrogen")
     .split(",")
     .map((item) => item.trim())
     .filter(Boolean)
-    .slice(0, 5);
+    .slice(0, 6);
   let lastStatus = 0;
-  for (const model of models) {
+  const attempts: Array<{ model: string; status: number }> = [];
+  for (let pass = 0; pass < 2; pass++) {
+   if (pass > 0) await new Promise((r) => setTimeout(r, 2500));
+   for (const model of models) {
     const response = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/${
         encodeURIComponent(model)
@@ -99,6 +112,7 @@ serve(async (req) => {
       },
     );
     lastStatus = response.status;
+    attempts.push({ model, status: response.status });
     if (response.ok) {
       const data = await response.json() as Record<string, unknown>;
       const text = extractText(data);
@@ -107,11 +121,27 @@ serve(async (req) => {
       }
       return json({ ok: true, text, model });
     }
-    if (![404, 429, 503].includes(response.status)) break;
+    // 404/429/500/503: جرّب النموذج التالي. غيرها خطأ في الطلب نفسه.
+    if (![404, 429, 500, 503].includes(response.status)) {
+      return fail(
+        502,
+        "ai_request_failed",
+        "تعذر تنفيذ طلب الذكاء. حاول مرة أخرى.",
+      );
+    }
+    if (response.status === 429 || response.status === 503) {
+      await new Promise((r) => setTimeout(r, 800));
+    }
+   }
+   // لا تعيد الجولة الثانية إلا عند انشغال/حد معدل فعلي.
+   if (lastStatus !== 429 && lastStatus !== 503) break;
   }
+  console.error("gemini-proxy all models failed", { attempts });
   return fail(
     lastStatus === 429 ? 429 : 502,
-    "ai_unavailable",
-    "خدمة الذكاء مشغولة أو غير متاحة مؤقتًا. حاول بعد قليل.",
+    lastStatus === 429 ? "ai_rate_limited" : "ai_unavailable",
+    lastStatus === 429
+      ? "وصلنا لحد الاستخدام المؤقت. استنى دقيقة وحاول تاني."
+      : "خدمة الذكاء مشغولة أو غير متاحة مؤقتًا. حاول بعد قليل.",
   );
 });
