@@ -56,14 +56,9 @@ void main() {
     await pumpApp(tester);
 
     // الفكرة الأساسية على القمة: البحث بالصورة قبل الطقس والمجموعات.
-    expect(find.text('ابحث بالصورة'), findsOneWidget);
-    expect(find.text('صوّر الآن'), findsOneWidget);
-    expect(find.text('اختر صورة'), findsOneWidget);
-    expect(
-      tester.getTopLeft(find.text('ابحث بالصورة')).dy,
-      lessThan(tester.getTopLeft(find.text('افحص واسأل')).dy),
-    );
-    expect(find.text('افحص واسأل'), findsOneWidget);
+    expect(find.text('ابحث بالصورة'), findsWidgets);
+    expect(find.text('طبيب الحقل الصوتي'), findsOneWidget);
+    expect(find.text('افحص واسأل'), findsNothing);
     // الطقس في موضع ثانوي أسفل، يظهر بعد التمرير.
     await tester.scrollUntilVisible(find.textContaining('طقس اليوم'), 220,
         scrollable: find.byType(Scrollable).first);
@@ -73,11 +68,11 @@ void main() {
     expect(find.text('أسعار المحاصيل'), findsOneWidget);
     await tester.drag(find.byType(Scrollable).first, const Offset(0, 1600));
     await tester.pumpAndSettle();
-    expect(find.text('محاصيلي'), findsOneWidget);
+    expect(find.text('مزرعتي'), findsWidgets);
     expect(find.byType(BottomNavigationBar), findsOneWidget);
     expect(find.byType(FloatingActionButton), findsOneWidget);
     expect(
-      Directionality.of(tester.element(find.text('محاصيلي'))),
+      Directionality.of(tester.element(find.text('مزرعتي').first)),
       TextDirection.rtl,
     );
   });
@@ -133,11 +128,10 @@ void main() {
   testWidgets('home service cards open real sections', (tester) async {
     await pumpApp(tester);
 
-    await tester.scrollUntilVisible(find.text('محاصيلي'), 180,
-        scrollable: find.byType(Scrollable).first);
-    await tester.ensureVisible(find.text('محاصيلي'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('محاصيلي'));
+    await tester.tap(find.descendant(
+      of: find.byType(BottomNavigationBar),
+      matching: find.text('مزرعتي'),
+    ));
     await tester.pumpAndSettle();
     expect(find.text('مزارعي ومحاصيلي'), findsOneWidget);
     expect(tester.takeException(), isNull);
@@ -147,11 +141,11 @@ void main() {
       matching: find.text('الرئيسية'),
     ));
     await tester.pumpAndSettle();
-    await tester.scrollUntilVisible(find.text('جدول الري'), 180,
+    await tester.scrollUntilVisible(find.text('سجلّي الزراعي'), 180,
         scrollable: find.byType(Scrollable).first);
-    await tester.ensureVisible(find.text('جدول الري'));
+    await tester.ensureVisible(find.text('سجلّي الزراعي'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('جدول الري'));
+    await tester.tap(find.text('سجلّي الزراعي'));
     await tester.pumpAndSettle();
     expect(find.text('محاصيلك ومواعيد عملياتها'), findsOneWidget);
     expect(tester.takeException(), isNull);
@@ -203,9 +197,9 @@ void main() {
     testWidgets('no overflow at ${size.width}x${size.height} with large text',
         (tester) async {
       await pumpApp(tester, size: size, textScale: 1.3);
-      await tester.scrollUntilVisible(find.text('محاصيلي'), 180,
+      await tester.scrollUntilVisible(find.text('سجلّي الزراعي'), 180,
           scrollable: find.byType(Scrollable).first);
-      expect(find.text('محاصيلي'), findsOneWidget);
+      expect(find.text('مزرعتي'), findsWidgets);
 
       await tester.tap(find.descendant(
         of: find.byType(BottomNavigationBar),

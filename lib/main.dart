@@ -2992,39 +2992,12 @@ class _HomePageState extends State<HomePage> {
           ],
           const SizedBox(height: 24),
           _HomeGroup(
-            title: 'افحص واسأل',
-            subtitle: 'أهم خدمة أولًا: صوّر، اتكلم، واسأل',
-            tiles: [
-              (Icons.center_focus_strong, 'افحص نباتك', () => widget.onNavigate(2)),
-              (Icons.mic, 'طبيب الحقل الصوتي', () => widget.onNavigate(3)),
-              (Icons.support_agent, 'مستشار حصاد', () => widget.onNavigate(3)),
-              (
-                Icons.menu_book_outlined,
-                'مكتبة النباتات',
-                () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                          builder: (_) => const LibraryPage()),
-                    )
-              ),
-            ],
-          ),
-          const SizedBox(height: 24),
-          _HomeGroup(
             title: 'مزرعتي',
             subtitle: 'محاصيلك ومواعيدك وحساباتك في مكان واحد',
             tiles: [
-              (Icons.agriculture, 'محاصيلي', () => widget.onNavigate(1)),
               (
                 Icons.event_note_outlined,
                 'سجلّي الزراعي',
-                () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                          builder: (_) => const FarmLogPage()),
-                    )
-              ),
-              (
-                Icons.water_drop_outlined,
-                'جدول الري',
                 () => Navigator.of(context).push(
                       MaterialPageRoute<void>(
                           builder: (_) => const FarmLogPage()),
@@ -3177,8 +3150,16 @@ class _HomePageState extends State<HomePage> {
           const SizedBox(height: 24),
           _HomeGroup(
             title: 'استكشاف ومعرفة',
-            subtitle: 'أراضٍ جديدة ومزارع خاصة',
+            subtitle: 'مكتبة النباتات وأراضٍ جديدة ومزارع خاصة',
             tiles: [
+              (
+                Icons.menu_book_outlined,
+                'مكتبة النباتات',
+                () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                          builder: (_) => const LibraryPage()),
+                    )
+              ),
               (
                 Icons.landscape_outlined,
                 'الأراضي الصحراوية والجديدة',
@@ -3245,23 +3226,6 @@ class _HomePageState extends State<HomePage> {
               ),
               itemBuilder: (context, i) => _DiseaseCard(disease: diseases[i]),
             ),
-          const SizedBox(height: 26),
-          const SectionTitle('اقتراحات لك', dark: true),
-          _SuggestionCard(
-            title: 'صوّر الإصابة بصورة أوضح',
-            body:
-                'قرّب الكاميرا من الورقة، وصوّر وجهها وظهرها في إضاءة طبيعية دون ظل قوي.',
-            icon: Icons.photo_camera_outlined,
-            onTap: () => widget.onNavigate(2),
-          ),
-          const SizedBox(height: 12),
-          _SuggestionCard(
-            title: 'راجع الري قبل التسميد',
-            body:
-                'لا تضف السماد على تربة جافة جدًا أو مشبعة بالماء، وراجع احتياج المحصول ومرحلة النمو.',
-            icon: Icons.water_outlined,
-            onTap: widget.onCalculator,
-          ),
         ],
       ),
     );
@@ -3287,12 +3251,9 @@ class _TopHeroPair extends StatelessWidget {
               icon: Icons.center_focus_strong,
               title: 'ابحث بالصورة',
               subtitle: 'صوّر النبات أو الإصابة واعرف اسمها وحالتها وعلاجها',
-              primaryLabel: 'صوّر الآن',
+              primaryLabel: 'ابحث بالصورة',
               primaryIcon: Icons.photo_camera_outlined,
               onPrimary: onScan,
-              secondaryLabel: 'اختر صورة',
-              secondaryIcon: Icons.photo_library_outlined,
-              onSecondary: onScan,
             ),
           ),
           const SizedBox(width: 12),
@@ -3301,12 +3262,9 @@ class _TopHeroPair extends StatelessWidget {
               icon: Icons.mic,
               title: 'طبيب الحقل الصوتي',
               subtitle: 'اتكلم بالمصري أو الفصحى واسمع الرد بصوت مهندس زراعي',
-              primaryLabel: 'دوس واتكلم',
+              primaryLabel: 'طبيب الحقل',
               primaryIcon: Icons.mic,
               onPrimary: onDoctor,
-              secondaryLabel: 'اكتب سؤالك',
-              secondaryIcon: Icons.edit_note_outlined,
-              onSecondary: onDoctor,
             ),
           ),
         ],
@@ -3322,9 +3280,6 @@ class _HeroCard extends StatelessWidget {
   final String primaryLabel;
   final IconData primaryIcon;
   final VoidCallback onPrimary;
-  final String secondaryLabel;
-  final IconData secondaryIcon;
-  final VoidCallback onSecondary;
   const _HeroCard({
     required this.icon,
     required this.title,
@@ -3332,9 +3287,6 @@ class _HeroCard extends StatelessWidget {
     required this.primaryLabel,
     required this.primaryIcon,
     required this.onPrimary,
-    required this.secondaryLabel,
-    required this.secondaryIcon,
-    required this.onSecondary,
   });
 
   @override
@@ -3422,24 +3374,6 @@ class _HeroCard extends StatelessWidget {
                   style: FilledButton.styleFrom(
                     backgroundColor: green,
                     foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(vertical: 12),
-                    textStyle: const TextStyle(
-                        fontSize: 15, fontWeight: FontWeight.w900),
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14)),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 8),
-              SizedBox(
-                width: double.infinity,
-                child: OutlinedButton.icon(
-                  onPressed: onSecondary,
-                  icon: Icon(secondaryIcon, size: 20),
-                  label: Text(secondaryLabel),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: green,
-                    side: const BorderSide(color: green, width: 1.6),
                     padding: const EdgeInsets.symmetric(vertical: 12),
                     textStyle: const TextStyle(
                         fontSize: 15, fontWeight: FontWeight.w900),
@@ -7948,22 +7882,26 @@ class _AdvisorState extends State<AdvisorPage> {
               ),
               const SizedBox(width: 8),
               IconButton.filledTonal(
-                tooltip: voiceMode ? 'إيقاف الرد الصوتي' : 'تشغيل الرد الصوتي',
+                tooltip: speaking
+                    ? 'إيقاف الكلام'
+                    : voiceMode
+                        ? 'إيقاف الرد الصوتي'
+                        : 'تشغيل الرد الصوتي',
                 onPressed: () async {
+                  if (speaking) {
+                    await _ttsChannel.invokeMethod('stop');
+                    if (mounted) setState(() => speaking = false);
+                    return;
+                  }
                   setState(() => voiceMode = !voiceMode);
                   if (!voiceMode) await _ttsChannel.invokeMethod('stop');
                 },
-                icon: Icon(voiceMode ? Icons.volume_up : Icons.volume_off),
+                icon: Icon(speaking
+                    ? Icons.stop_circle_outlined
+                    : voiceMode
+                        ? Icons.volume_up
+                        : Icons.volume_off),
               ),
-              if (speaking)
-                IconButton.filledTonal(
-                  tooltip: 'إيقاف الكلام',
-                  onPressed: () async {
-                    await _ttsChannel.invokeMethod('stop');
-                    if (mounted) setState(() => speaking = false);
-                  },
-                  icon: const Icon(Icons.stop_circle_outlined),
-                ),
             ],
           ),
         ),
@@ -8106,15 +8044,6 @@ class _AdvisorState extends State<AdvisorPage> {
             ],
           ),
         ),
-        if (widget.onScan != null)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 2, 12, 0),
-            child: OutlinedButton.icon(
-              onPressed: widget.onScan,
-              icon: const Icon(Icons.camera_alt_outlined),
-              label: const Text('صوّر النبات المصاب للفحص'),
-            ),
-          ),
         SizedBox(
           height: 44,
           child: SingleChildScrollView(
@@ -8163,10 +8092,7 @@ class _AdvisorState extends State<AdvisorPage> {
               return Align(
                 alignment:
                     farmer ? Alignment.centerLeft : Alignment.centerRight,
-                child: GestureDetector(
-                  onLongPress: () =>
-                      copyHasadText(context, message['text'] ?? ''),
-                  child: Container(
+                child: Container(
                   constraints: BoxConstraints(
                     maxWidth: (MediaQuery.of(context).size.width * .90)
                         .clamp(240.0, 380.0),
@@ -8212,7 +8138,6 @@ class _AdvisorState extends State<AdvisorPage> {
                         ],
                       ),
                     ],
-                  ),
                   ),
                 ),
               );
