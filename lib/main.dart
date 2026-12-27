@@ -133,7 +133,7 @@ String geminiErrorMessage(http.Response response) {
   if (detail.length > 220) detail = '${detail.substring(0, 220)}…';
   final hint = switch (response.statusCode) {
     400 => 'طلب غير صالح.',
-    401 => 'انتهت جلسة الدخول. سجّل الدخول تاني من حسابي.',
+    401 => 'بنجهّز وضع الضيف تلقائيًا. حاول مرة تانية.',
     403 => 'الخدمة مش مسموحة للحساب ده دلوقتي.',
     404 => 'النموذج غير متاح لهذا المشروع.',
     429 => 'وصلنا لحد الاستخدام المؤقت. استنى دقيقة وجرّب تاني.',
@@ -171,14 +171,16 @@ String geminiText(http.Response response) {
 }
 
 Future<String> geminiGenerate(Map<String, dynamic> body) async {
-  final token = await SupabaseService().accessToken();
-  if (token == null) {
-    throw GeminiException(
-      'انتهت جلسة الدخول. سجّل الدخول تاني من حسابي عشان طبيب الحقل والفحص يشتغلوا.',
-      statusCode: 401,
-      code: 'unauthorized',
-    );
-  }
+  // وضع الضيف دائمًا: جلسة إيميل إن وجدت، وإلا دخول مجهول تلقائي،
+  // وإلا مسار ضيف في الخادم بالمفتاح العام ومعرّف جهاز. لا رسالة
+  // انتهاء جلسة ولا طلب تسجيل دخول أبدًا.
+  final service = SupabaseService();
+  var token = await service.accessToken();
+  token ??= await service.anonymousToken();
+  final guestId = await service.guestId();
+  var bearer = (token != null && token.isNotEmpty)
+      ? token
+      : supabaseAnonKey;
   GeminiException? lastError;
   for (var attempt = 0; attempt < 3; attempt++) {
     if (attempt > 0) {
@@ -190,7 +192,8 @@ Future<String> geminiGenerate(Map<String, dynamic> body) async {
             Uri.parse(aiProxyUrl.trim()),
             headers: {
               'Content-Type': 'application/json',
-              'Authorization': 'Bearer $token',
+              'Authorization': 'Bearer $bearer',
+              'x-hasad-guest-id': guestId,
               if (supabaseAnonKey.isNotEmpty) 'apikey': supabaseAnonKey,
             },
             body: jsonEncode({'request': body}),
@@ -202,6 +205,11 @@ Future<String> geminiGenerate(Map<String, dynamic> body) async {
           final d = jsonDecode(response.body);
           if (d is Map<String, dynamic>) code = d['code']?.toString();
         } catch (_) {}
+        if (response.statusCode == 401 && bearer != supabaseAnonKey) {
+          // جلسة منتهية: تحوّل لضيف تلقائيًا من غير ما المستخدم يحس.
+          bearer = supabaseAnonKey;
+          continue;
+        }
         throw GeminiException(geminiErrorMessage(response),
             statusCode: response.statusCode, code: code);
       }
@@ -1990,7 +1998,9 @@ class SupabaseService {
     if (refresh != null && refresh.isNotEmpty) {
       await _writeSecure('supabase_refresh_token', refresh);
     }
-    if (user?['id'] != null) {
+    final isAnonymous = user?['is_anonymous'] == true;
+    await prefs.setBool('supabase_is_anonymous', isAnonymous);
+    if (user?['id'] != null && !isAnonymous) {
       await prefs.setString('profile_id', user!['id'].toString());
     }
     // رمز التجديد محفوظ في التخزين الآمن (Keystore) فقط، لا في
@@ -2018,6 +2028,41 @@ class SupabaseService {
     }
     final prefs = await SharedPreferences.getInstance();
     return prefs.getString(key);
+  }
+
+  /// معرّف ضيف ثابت على الجهاز لحد المعدل في وضع الضيف.
+  Future<String> guestId() async {
+    final prefs = await SharedPreferences.getInstance();
+    var id = prefs.getString('hasad_guest_id') ?? '';
+    if (id.isEmpty) {
+      final now = DateTime.now().microsecondsSinceEpoch;
+      id = 'guest-$now-${now.hashCode.abs()}';
+      await prefs.setString('hasad_guest_id', id);
+    }
+    return id;
+  }
+
+  /// دخول مجهول تلقائي (Supabase Anonymous Auth) إن كان مفعّلًا؛
+  /// إن لم يكن مفعّلًا يرجع null ويعمل مسار الضيف في الخادم.
+  Future<String?> anonymousToken() async {
+    if (!isConfigured) return null;
+    try {
+      final response = await http
+          .post(
+            Uri.parse('$supabaseUrl/auth/v1/signup'),
+            headers: _headers,
+            body: jsonEncode({'data': {'guest': true}}),
+          )
+          .timeout(const Duration(seconds: 15));
+      if (response.statusCode != 200) return null;
+      final data = jsonDecode(response.body);
+      if (data is Map<String, dynamic> &&
+          (data['access_token'] != null || data['session'] != null)) {
+        await _saveSession(data);
+        return await _readAccessToken();
+      }
+    } catch (_) {}
+    return null;
   }
 
   Future<String?> accessToken() async {
@@ -2067,6 +2112,7 @@ class SupabaseService {
     await _deleteAccessToken();
     await prefs.remove('supabase_expires_at');
     await prefs.remove('profile_id');
+    await prefs.remove('supabase_is_anonymous');
     if (Platform.isAndroid) {
       try {
         await _secureChannel.invokeMethod<bool>(
@@ -2142,7 +2188,8 @@ class SupabaseService {
               Uri.parse('$supabaseUrl/rest/v1/sync_outbox'),
               headers: {
                 ..._headers,
-                'Authorization': 'Bearer $token',
+                'Authorization': 'Bearer $bearer',
+              'x-hasad-guest-id': guestId,
                 'Prefer': 'return=minimal',
               },
               body: jsonEncode({
@@ -2212,7 +2259,8 @@ class SupabaseService {
             Uri.parse('$supabaseUrl/rest/v1/account_deletion_requests'),
             headers: {
               ..._headers,
-              'Authorization': 'Bearer $token',
+              'Authorization': 'Bearer $bearer',
+              'x-hasad-guest-id': guestId,
               'Prefer': 'return=minimal',
             },
             body: jsonEncode({'owner_id': ownerId, 'status': 'pending'}),
@@ -2261,7 +2309,8 @@ class SupabaseService {
           Uri.parse('$supabaseUrl/rest/v1/profiles'),
           headers: {
             ..._headers,
-            'Authorization': 'Bearer $token',
+            'Authorization': 'Bearer $bearer',
+              'x-hasad-guest-id': guestId,
             'Prefer': 'resolution=merge-duplicates',
           },
           body: jsonEncode({
@@ -7491,7 +7540,7 @@ class _AdvisorState extends State<AdvisorPage> {
     } on GeminiException catch (e) {
       if (mounted) {
         final text = e.isAuth
-            ? 'انتهت جلسة الدخول. سجّل الدخول تاني من حسابي. وبعدين اسألني.'
+            ? 'بنجهّز وضع الضيف تلقائيًا. اسألني تاني.'
             : e.isConnectivity
                 ? 'النت مش واصل. شوف الشبكة. وجرّب تاني.'
                 : e.statusCode == 429
@@ -7895,7 +7944,7 @@ class _ProfilePageState extends State<ProfilePage> {
                             ? email
                             : phone.isNotEmpty
                                 ? phone
-                                : 'سجّل بالإيميل لحفظ مزرعتك وسجلّك',
+                                : 'وضع الضيف شغال. الإيميل اختياري لحفظ مزرعتك وسجلّك ومزامنته',
                         style: const TextStyle(color: muted),
                       ),
                     ],

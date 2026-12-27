@@ -5,7 +5,7 @@
 export const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers":
-    "authorization, x-client-info, apikey, content-type, x-hasad-cron-secret",
+    "authorization, x-client-info, apikey, content-type, x-hasad-cron-secret, x-hasad-guest-id",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 
@@ -207,7 +207,7 @@ export class Db {
 
 export const db = new Db();
 
-export type AuthUser = { id: string; email?: string; phone?: string };
+export type AuthUser = { id: string; email?: string; phone?: string; is_anonymous?: boolean };
 
 export async function requireUser(req: Request): Promise<AuthUser> {
   const authorization = req.headers.get("Authorization") ?? "";
@@ -369,4 +369,30 @@ export function serve(
       return handleError(error);
     }
   });
+}
+
+/**
+ * مستخدم اختياري لوضع الضيف: جلسة حقيقية أو مجهولة إن وجدت،
+ * وإلا ضيف بالمفتاح العام (anon/publishable) في Authorization أو apikey.
+ * يرجع null للضيف، ويرمي 401 فقط لو لا جلسة ولا مفتاح عام صالح.
+ */
+export async function optionalUser(
+  req: Request,
+): Promise<AuthUser | null> {
+  const authorization = req.headers.get("Authorization") ?? "";
+  const token = authorization.replace(/^Bearer\s+/i, "").trim();
+  const apiKey = (req.headers.get("apikey") ?? "").trim();
+  const pub = anonKey();
+  const isGuestKey = Boolean(pub && (token === pub || apiKey === pub));
+  if (token && token !== pub) {
+    try {
+      return await requireUser(req);
+    } catch (error) {
+      // جلسة منتهية مع مفتاح عام صالح: تحوّل لضيف بدل رفض الطلب.
+      if (isGuestKey) return null;
+      throw error;
+    }
+  }
+  if (isGuestKey) return null;
+  throw new HttpError(401, "unauthorized", "تعذر التحقق من الطلب.");
 }

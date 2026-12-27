@@ -6,7 +6,7 @@ import {
   json,
   rateLimit,
   readJson,
-  requireUser,
+  optionalUser,
   serve,
 } from "../_shared/hasad.ts";
 
@@ -24,10 +24,37 @@ function extractText(data: Record<string, unknown>): string {
     .trim();
 }
 
+// حد معدل ذاكري أشد للضيوف (لكل جهاز/IP) فوق حد قاعدة البيانات.
+const guestHits = new Map<string, number[]>();
+function guestRateLimit(req: Request): void {
+  const guestId = (req.headers.get("x-hasad-guest-id") ?? "unknown")
+    .slice(0, 80);
+  const ip = (req.headers.get("x-forwarded-for") ?? "").split(",")[0].trim() ||
+    "unknown";
+  const now = Date.now();
+  for (const key of [`g:${guestId}`, `ip:${ip}`]) {
+    const hits = (guestHits.get(key) ?? []).filter((t) => now - t < 3_600_000);
+    if (hits.length >= 15) {
+      throw new HttpError(
+        429,
+        "guest_rate_limited",
+        "وصلت لحد استخدام الضيف المؤقت. استنى شوية أو سجّل بالإيميل لحد أكبر.",
+      );
+    }
+    hits.push(now);
+    guestHits.set(key, hits);
+  }
+  if (guestHits.size > 5000) guestHits.clear();
+}
+
 serve(async (req) => {
-  const user = await requireUser(req);
-  try {
-    await rateLimit(user.id, "gemini-proxy", 30, 60);
+  const user = await optionalUser(req);
+  const isGuest = !user || user.is_anonymous === true;
+  if (isGuest) guestRateLimit(req);
+  if (!user) {
+    // ضيف بالمفتاح العام: لا صف ملف شخصي، فلا حد قاعدة بيانات.
+  } else try {
+    await rateLimit(user.id, "gemini-proxy", isGuest ? 15 : 30, 60);
   } catch (error) {
     // حد المعدل الحقيقي يوقف الطلب، أما عطل عدّاد المعدل نفسه
     // (قاعدة بيانات/صلاحيات) فلا يحجب خدمة الذكاء عن المزارع.
