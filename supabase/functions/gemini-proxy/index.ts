@@ -243,23 +243,36 @@ serve(async (req) => {
     .slice(0, 6);
   let lastStatus = 0;
   const attempts: Array<{ model: string; status: number }> = [];
+  // حد إجمالي صارم: تجربة 5 نماذج × جولتين × 60 ثانية كانت تعلّق
+  // الفحص دقائق. كل الطلب ينتهي خلال 35 ثانية بنتيجة أو خطأ واضح.
+  const deadline = Date.now() + 35_000;
   for (let pass = 0; pass < 2; pass++) {
    if (pass > 0) await new Promise((r) => setTimeout(r, 2500));
    for (const model of models) {
-    const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${
-        encodeURIComponent(model)
-      }:generateContent`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": key,
+    const remaining = deadline - Date.now();
+    if (remaining < 3_000) break;
+    let response: Response;
+    try {
+      response = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${
+          encodeURIComponent(model)
+        }:generateContent`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": key,
+          },
+          body: JSON.stringify(safeRequest),
+          signal: AbortSignal.timeout(Math.min(25_000, remaining)),
         },
-        body: JSON.stringify(safeRequest),
-        signal: AbortSignal.timeout(60_000),
-      },
-    );
+      );
+    } catch (_) {
+      // مهلة نموذج واحد لا تُسقط الطلب كله بخطأ عام.
+      lastStatus = 503;
+      attempts.push({ model, status: 0 });
+      continue;
+    }
     lastStatus = response.status;
     attempts.push({ model, status: response.status });
     if (response.ok) {

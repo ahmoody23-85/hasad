@@ -184,9 +184,11 @@ Future<String> geminiGenerate(Map<String, dynamic> body) async {
       ? token
       : supabaseAnonKey;
   GeminiException? lastError;
-  for (var attempt = 0; attempt < 3; attempt++) {
+  // محاولتان بحد أقصى حتى لا يعلّق الفحص دقائق: الخادم نفسه قد
+  // يجرّب نماذج بديلة، فإعادة العميل فوقها تضاعف الانتظار.
+  for (var attempt = 0; attempt < 2; attempt++) {
     if (attempt > 0) {
-      await Future<void>.delayed(Duration(seconds: attempt * 3));
+      await Future<void>.delayed(const Duration(seconds: 2));
     }
     try {
       final response = await http
@@ -200,7 +202,7 @@ Future<String> geminiGenerate(Map<String, dynamic> body) async {
             },
             body: jsonEncode({'request': body}),
           )
-          .timeout(const Duration(seconds: 60));
+          .timeout(const Duration(seconds: 40));
       if (response.statusCode != 200) {
         String? code;
         try {
@@ -237,8 +239,10 @@ Future<String> geminiGenerate(Map<String, dynamic> body) async {
         isConnectivity: true,
       );
     } on TimeoutException {
-      lastError = GeminiException(
-        'انتهت مهلة الاتصال بخدمة الذكاء. حاول مرة أخرى.',
+      // لا إعادة بعد انتهاء المهلة: الطلب الأول قد يكون ما زال
+      // يعمل على الخادم، والإعادة تعني انتظارًا مضاعفًا وتعليقًا.
+      throw GeminiException(
+        'الفحص أخد وقت أطول من اللازم ووقفناه. تأكد من قوة النت وحاول مرة أخرى.',
         isConnectivity: true,
         statusCode: 503,
       );
@@ -2152,6 +2156,13 @@ class SupabaseService {
   /// إن لم يكن مفعّلًا يرجع null ويعمل مسار الضيف في الخادم.
   Future<String?> anonymousToken() async {
     if (!isConfigured) return null;
+    // إن فشل الدخول المجهول قريبًا لا نعيد انتظاره مع كل فحص؛
+    // مسار الضيف في الخادم يكفي، ونعيد المحاولة بعد ساعة.
+    final prefs = await SharedPreferences.getInstance();
+    final failedAt = prefs.getInt('hasad_anon_failed_at') ?? 0;
+    if (DateTime.now().millisecondsSinceEpoch - failedAt < 3600000) {
+      return null;
+    }
     try {
       final response = await http
           .post(
@@ -2159,8 +2170,12 @@ class SupabaseService {
             headers: _headers,
             body: jsonEncode({'data': {'guest': true}}),
           )
-          .timeout(const Duration(seconds: 15));
-      if (response.statusCode != 200) return null;
+          .timeout(const Duration(seconds: 8));
+      if (response.statusCode != 200) {
+        await prefs.setInt('hasad_anon_failed_at',
+            DateTime.now().millisecondsSinceEpoch);
+        return null;
+      }
       final data = jsonDecode(response.body);
       if (data is Map<String, dynamic> &&
           (data['access_token'] != null || data['session'] != null)) {
@@ -6236,8 +6251,8 @@ class _PlantScannerScreenState extends State<PlantScannerScreen> {
     try {
       final picked = await ImagePicker().pickImage(
         source: source,
-        imageQuality: 82,
-        maxWidth: 1600,
+        imageQuality: 75,
+        maxWidth: 1280,
       );
       if (picked == null || !mounted) return;
       setState(() {
