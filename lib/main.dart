@@ -21,6 +21,7 @@ import 'special_farms.dart';
 import 'local_completion.dart';
 import 'privacy_policy.dart';
 import 'tts_voice.dart';
+import 'offline_scan.dart';
 
 const green = Color(0xFF1B5E20);
 const deepGreen = Color(0xFF0D3B16);
@@ -6271,7 +6272,66 @@ class _PlantScannerScreenState extends State<PlantScannerScreen> {
     }
   }
 
-  Future<void> _scan() async {
+  Future<bool> _hasInternet() async {
+    try {
+      final host = Uri.parse(supabaseUrl).host;
+      final addresses =
+          await InternetAddress.lookup(host).timeout(const Duration(seconds: 3));
+      return addresses.isNotEmpty;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// فحص تقريبي محلي من غير نت: أقرب نباتات المكتبة شبهًا لونيًا.
+  /// لا يشخّص مرضًا ولا يعطي جرعات؛ الفحص الكامل محتاج نت.
+  Future<Map<String, dynamic>?> _offlineResult() async {
+    final candidates = await analyzeOffline(image!);
+    if (candidates.isEmpty) return null;
+    final top = candidates.first;
+    PlantInfo? info;
+    for (final plant in plantLibrary) {
+      if (plant.name == top.plantName ||
+          (plantImageAliases[plant.name] ?? const [])
+              .contains(top.plantName)) {
+        info = plant;
+        break;
+      }
+    }
+    return {
+      'offline': true,
+      'crop_name': top.plantName,
+      'is_healthy': false,
+      'disease_name': 'لا يمكن تشخيص الإصابة من غير نت',
+      'severity': 'غير محددة من غير نت',
+      'confidence': (top.similarity * 100).round(),
+      'treatment_steps': const [
+        'دي نتيجة تقريبية من مطابقة ألوان الصورة بصور مكتبة التطبيق، وممكن تكون غلط لو النباتات متشابهة.',
+        'أعد الفحص بالنت لما يرجع عشان تعرف النبات وتشخيص أي إصابة بدقة أعلى.',
+        'لو شاكك في إصابة، اعزل النبات المصاب عن السليم وراجع مهندسًا زراعيًا قبل أي رش.',
+      ],
+      'prevention_tip': info?.prevention ??
+          'افحص ظهر الورقة دوريًا وحافظ على التهوية والصرف الجيد.',
+      'plant_type': info?.category ?? 'من مكتبة التطبيق',
+      'growth_stage': 'غير محددة من غير نت',
+      'care': info == null ? '' : '${info.summary} ${info.irrigation}',
+      'notes':
+          'الفحص المحلي بيقارن الألوان بس، فالنباتات الخضراء المتشابهة ممكن تتلخبط. نسبة الشبه اللوني ليست درجة ثقة.',
+      'alternatives': [
+        for (final c in candidates.skip(1).take(3))
+          {
+            'disease_name': c.plantName,
+            'confidence': (c.similarity * 100).round(),
+            'reason': 'شبه لوني مع صورته في مكتبة التطبيق',
+            'distinguishing_check':
+                'قارن شكل الورقة والزهرة ببطاقته في الموسوعة، وأكّد بالفحص بالنت',
+          },
+      ],
+      'needs_clearer_photo': top.similarity < 0.55,
+    };
+  }
+
+  Future<void> _scan({bool offlineOnly = false}) async {
     if (image == null || loading) return;
     setState(() {
       loading = true;
@@ -6279,6 +6339,23 @@ class _PlantScannerScreenState extends State<PlantScannerScreen> {
       saved = false;
     });
     try {
+      if (offlineOnly || !await _hasInternet()) {
+        final offline = await _offlineResult();
+        if (!mounted) return;
+        if (offline != null) {
+          setState(() {
+            result = offline;
+            lastFailureWasConnectivity = !offlineOnly;
+          });
+          await _showResultSheet();
+          return;
+        }
+        if (offlineOnly) {
+          setState(() => error =
+              'تعذر الفحص المحلي لهذه الصورة. جرّب صورة أوضح أو أعد الفحص بالنت.');
+          return;
+        }
+      }
       final parsed = await _scanner.analyze(image!);
       if (!mounted) return;
       setState(() {
@@ -6287,6 +6364,17 @@ class _PlantScannerScreenState extends State<PlantScannerScreen> {
       });
       await _showResultSheet();
     } on GeminiException catch (e) {
+      if (e.isConnectivity) {
+        final offline = await _offlineResult();
+        if (mounted && offline != null) {
+          setState(() {
+            result = offline;
+            lastFailureWasConnectivity = true;
+          });
+          await _showResultSheet();
+          return;
+        }
+      }
       if (mounted) {
         setState(() {
           error = e.message;
@@ -6294,6 +6382,15 @@ class _PlantScannerScreenState extends State<PlantScannerScreen> {
         });
       }
     } on SocketException {
+      final offline = await _offlineResult();
+      if (mounted && offline != null) {
+        setState(() {
+          result = offline;
+          lastFailureWasConnectivity = true;
+        });
+        await _showResultSheet();
+        return;
+      }
       if (mounted) {
         setState(() {
           error =
@@ -6603,6 +6700,20 @@ class _PlantScannerScreenState extends State<PlantScannerScreen> {
                       ? 'تعرف على النبات وافحصه'
                       : 'إعادة الفحص'),
             ),
+            const SizedBox(height: 10),
+            OutlinedButton.icon(
+              onPressed:
+                  image == null || loading ? null : () => _scan(offlineOnly: true),
+              icon: const Icon(Icons.wifi_off_outlined),
+              label: const Text('فحص تقريبي من غير نت'),
+            ),
+            const Padding(
+              padding: EdgeInsets.only(top: 6),
+              child: Text(
+                'من غير نت: تعرف تقريبي على النبات من مكتبة التطبيق بس، وتشخيص الأمراض محتاج نت.',
+                style: TextStyle(color: muted, fontWeight: FontWeight.w700),
+              ),
+            ),
             const SizedBox(height: 16),
             Card(
               child: Padding(
@@ -6818,15 +6929,16 @@ class _ScanResultContent extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final offline = result['offline'] == true;
     final steps = (result['treatment_steps'] as List? ?? [])
         .map((e) => e.toString())
         .toList();
     final summary = [
       'النبات: ${result['crop_name'] ?? '-'}',
-      'الحالة: ${result['is_healthy'] == true ? 'سليم' : 'يحتاج متابعة'}',
+      'الحالة: ${offline ? 'غير مؤكدة من غير نت' : result['is_healthy'] == true ? 'سليم' : 'يحتاج متابعة'}',
       'المرض أو الآفة: ${result['disease_name'] ?? '-'}',
       'درجة الخطورة: ${result['severity'] ?? '-'}',
-      'درجة الثقة: ${result['confidence'] ?? '-'}%',
+      '${offline ? 'نسبة الشبه اللوني' : 'درجة الثقة'}: ${result['confidence'] ?? '-'}%',
       if (steps.isNotEmpty) 'خطوات العلاج:',
       for (var i = 0; i < steps.length; i++) '${i + 1}. ${steps[i]}',
       'نصيحة الوقاية: ${result['prevention_tip'] ?? '-'}',
@@ -6876,12 +6988,26 @@ class _ScanResultContent extends StatelessWidget {
             ),
           ],
         ),
+        if (offline) ...[
+          const SizedBox(height: 12),
+          const Card(
+            color: Color(0xFFFFF8E1),
+            child: Padding(
+              padding: EdgeInsets.all(14),
+              child: Text(
+                'نتيجة تقريبية من غير نت: مطابقة ألوان الصورة بصور مكتبة التطبيق بس، ومش تشخيص مرض. الفحص الكامل وتشخيص الإصابة محتاج نت — دوس «إعادة الفحص بالنت» لما يرجع.',
+                style: TextStyle(fontWeight: FontWeight.w900, height: 1.6),
+              ),
+            ),
+          ),
+        ],
         const SizedBox(height: 16),
-        _ResultLine(
-            'الحالة', result['is_healthy'] == true ? 'سليم' : 'يحتاج متابعة'),
+        _ResultLine('الحالة',
+            offline ? 'غير مؤكدة من غير نت' : result['is_healthy'] == true ? 'سليم' : 'يحتاج متابعة'),
         _ResultLine('المرض أو الآفة', '${result['disease_name'] ?? '-'}'),
         _ResultLine('درجة الخطورة', '${result['severity'] ?? '-'}'),
-        _ResultLine('درجة الثقة في التعرف', '${result['confidence'] ?? '-'}%'),
+        _ResultLine(offline ? 'نسبة الشبه اللوني (مش درجة ثقة)' : 'درجة الثقة في التعرف',
+            '${result['confidence'] ?? '-'}%'),
         if ((result['alternatives'] as List? ?? []).isNotEmpty) ...[
           const SizedBox(height: 8),
           const Text(
@@ -6931,7 +7057,7 @@ class _ScanResultContent extends StatelessWidget {
           ),
         ],
         const Divider(height: 28),
-        const Text('خطوات العلاج المبسطة',
+        Text(offline ? 'تعمل إيه دلوقتي' : 'خطوات العلاج المبسطة',
             style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900)),
         const SizedBox(height: 10),
         for (var i = 0; i < steps.length; i++)
@@ -6983,7 +7109,7 @@ class _ScanResultContent extends StatelessWidget {
           child: OutlinedButton.icon(
             onPressed: onRescan,
             icon: const Icon(Icons.refresh),
-            label: const Text('إعادة الفحص'),
+            label: Text(offline ? 'إعادة الفحص بالنت' : 'إعادة الفحص'),
           ),
         ),
       ],
@@ -7012,7 +7138,11 @@ class _SeverityBadge extends StatelessWidget {
         : high
             ? const Color(0xFF9B2226)
             : const Color(0xFF8A5A00);
-    final label = isHealthy ? 'سليم' : 'خطورة $severity';
+    final label = isHealthy
+        ? 'سليم'
+        : severity.contains('غير محددة')
+            ? 'من غير نت'
+            : 'خطورة $severity';
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
       decoration: BoxDecoration(
@@ -8946,6 +9076,8 @@ Future<void> maybeRecordAnonymousPestReport(
   BuildContext context,
   Map<String, dynamic> report,
 ) async {
+  // نتيجة من غير نت تقريبية ولا تشخّص مرضًا، فلا تتحول لبلاغ آفة أبدًا.
+  if (report['offline'] == true) return;
   final healthy = report['is_healthy'] == true;
   final disease = report['disease_name']?.toString() ?? '';
   if (healthy || disease.isEmpty || disease.contains('لا توجد')) return;
