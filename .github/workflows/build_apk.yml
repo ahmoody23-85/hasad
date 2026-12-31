@@ -70,6 +70,22 @@ jobs:
             echo "No upload keystore secrets yet; debug signing for test builds only."
           fi
 
+
+      - name: Build TinyASR native library (arm64, pinned upstream)
+        run: |
+          rustup target add aarch64-linux-android
+          cargo install cargo-ndk --version 3.5.4 --locked
+          git clone https://github.com/dkaraush/tinyasr.git /tmp/tinyasr
+          cd /tmp/tinyasr
+          git checkout c2e03f26442ab2e4b9e14c3919a85eede2f86d84
+          # upstream crate-type is rlib+staticlib; add cdylib for Android .so
+          sed -i 's/crate-type = \["rlib", "staticlib"\]/crate-type = ["rlib", "staticlib", "cdylib"]/' Cargo.toml
+          grep crate-type Cargo.toml
+          cargo ndk -t arm64-v8a build --release --features c-api
+          mkdir -p "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/arm64-v8a"
+          cp target/aarch64-linux-android/release/libtinyasr.so "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/arm64-v8a/"
+          ls -lh "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/arm64-v8a/libtinyasr.so"
+
       - name: Build release APK and AAB (no Gemini key inside)
         env:
           HASAD_AI_PROXY_URL: ${{ vars.HASAD_AI_PROXY_URL }}
