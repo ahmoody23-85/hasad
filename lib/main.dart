@@ -8501,6 +8501,8 @@ class _ProfilePageState extends State<ProfilePage> {
   Future<void> _load() async {
     final prefs = await SharedPreferences.getInstance();
     final deletion = await AccountDeletionQueue().load();
+    final tinyReady = await _tinyModel.isReady();
+    final tinyBytes = await _tinyModel.storedBytes();
     if (!mounted) return;
     setState(() {
       name = prefs.getString('profile_name') ?? '';
@@ -8508,8 +8510,8 @@ class _ProfilePageState extends State<ProfilePage> {
       phone = prefs.getString('profile_phone') ?? '';
       notifications = prefs.getBool('notifications') ?? true;
       pendingDeletion = deletion;
-      _tinyModelReady = await _tinyModel.isReady();
-      _tinyModelBytes = await _tinyModel.storedBytes();
+      _tinyModelReady = tinyReady;
+      _tinyModelBytes = tinyBytes;
     });
   }
 
