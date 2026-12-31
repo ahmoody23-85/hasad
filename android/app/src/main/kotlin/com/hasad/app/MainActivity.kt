@@ -9,7 +9,11 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.speech.tts.TextToSpeech
 import android.speech.tts.Voice
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
 import android.media.MediaPlayer
+import java.io.ByteArrayOutputStream
 import java.io.File
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -21,6 +25,77 @@ class MainActivity : FlutterActivity() {
     private var ttsReady = false
     private var player: MediaPlayer? = null
     private var playResult: MethodChannel.Result? = null
+    // تسجيل خام لتفريغ TinyASR على الجهاز: الصوت في الذاكرة فقط،
+    // لا يُحفظ في ملف ولا يغادر الهاتف.
+    private var audioRecord: AudioRecord? = null
+    private var audioThread: Thread? = null
+    @Volatile private var audioRecording = false
+    private var audioBuffer = ByteArrayOutputStream()
+
+    private fun startAudioRecording(): Boolean {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 4102)
+            return false
+        }
+        stopAudioRecording(discard = true)
+        val sampleRate = 16000
+        val minBuffer = AudioRecord.getMinBufferSize(
+            sampleRate,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        )
+        if (minBuffer <= 0) return false
+        val recorder = try {
+            AudioRecord(
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                maxOf(minBuffer, sampleRate * 2)
+            )
+        } catch (_: Exception) {
+            return false
+        }
+        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+            recorder.release()
+            return false
+        }
+        audioBuffer = ByteArrayOutputStream()
+        audioRecord = recorder
+        audioRecording = true
+        recorder.startRecording()
+        audioThread = Thread {
+            val chunk = ByteArray(3200) // 0.1 ثانية
+            // حد أقصى 30 ثانية: 16000 عينة × 2 بايت × 30.
+            while (audioRecording && audioBuffer.size() < 960000) {
+                val read = try {
+                    recorder.read(chunk, 0, chunk.size)
+                } catch (_: Exception) {
+                    -1
+                }
+                if (read > 0) {
+                    synchronized(audioBuffer) { audioBuffer.write(chunk, 0, read) }
+                } else if (read < 0) {
+                    break
+                }
+            }
+        }.apply { start() }
+        return true
+    }
+
+    private fun stopAudioRecording(discard: Boolean = false): ByteArray {
+        audioRecording = false
+        try { audioRecord?.stop() } catch (_: Exception) {}
+        try { audioThread?.join(500) } catch (_: Exception) {}
+        audioThread = null
+        try { audioRecord?.release() } catch (_: Exception) {}
+        audioRecord = null
+        val bytes = synchronized(audioBuffer) { audioBuffer.toByteArray() }
+        audioBuffer = ByteArrayOutputStream()
+        return if (discard) ByteArray(0) else bytes
+    }
 
     private fun stopPlayer(complete: Boolean) {
         try { player?.stop() } catch (_: Exception) {}
@@ -348,6 +423,19 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "hasad/tinyasr_audio")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "start" -> result.success(startAudioRecording())
+                    "stop" -> result.success(stopAudioRecording())
+                    "cancel" -> {
+                        stopAudioRecording(discard = true)
+                        result.success(true)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "hasad/secure_store")
             .setMethodCallHandler { call, result ->
                 val key = call.argument<String>("key").orEmpty()
@@ -453,6 +541,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        stopAudioRecording(discard = true)
         stopPlayer(true)
         tts?.stop()
         tts?.shutdown()

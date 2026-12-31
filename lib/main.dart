@@ -22,6 +22,7 @@ import 'local_completion.dart';
 import 'privacy_policy.dart';
 import 'tts_voice.dart';
 import 'offline_scan.dart';
+import 'tinyasr_voice.dart';
 
 const green = Color(0xFF1B5E20);
 const deepGreen = Color(0xFF0D3B16);
@@ -7580,6 +7581,14 @@ class _AdvisorState extends State<AdvisorPage> {
   // تجهيز الميكروفون مرة واحدة وحفظ اللغة، حتى لا يتهنج الزر كل مرة.
   bool _speechReady = false;
   String? _localeId;
+  // نموذج أولي TinyASR: تفريغ على الجهاز، النص للمراجعة قبل الإرسال
+  // دائمًا، وخدمة صوت الجهاز احتياطي عند غياب النموذج أو أي فشل.
+  final _tinyRecorder = TinyAsrRecorder();
+  final _tinyModel = TinyAsrModelManager();
+  bool _tinyReady = false;
+  bool _tinyRecording = false;
+  bool _tinyBusy = false;
+  double? _tinyDownloadProgress;
   DateTime _lastPartialAt = DateTime.fromMillisecondsSinceEpoch(0);
   List<Map<String, String>> messages = [
     {
@@ -7600,6 +7609,7 @@ class _AdvisorState extends State<AdvisorPage> {
     _messagesScroll.dispose();
     question.dispose();
     _speech.cancel();
+    _tinyRecorder.cancel();
     _ttsChannel.invokeMethod('stop');
     super.dispose();
   }
@@ -7644,6 +7654,157 @@ class _AdvisorState extends State<AdvisorPage> {
   }
 
   Future<void> _toggleListen() async {
+    if (_tinyRecording) {
+      await _finishTinyListen();
+      return;
+    }
+    if (_tinyBusy) return;
+    if (listening) {
+      await _toggleDeviceListen();
+      return;
+    }
+    if (_tinyReady && tinyAsrLibraryAvailable()) {
+      await _startTinyListen();
+      return;
+    }
+    if (_tinyReady) {
+      setState(() => voiceMessage =
+          'مكتبة التفريغ مش موجودة في النسخة دي. هنستخدم خدمة صوت الجهاز.');
+      await _toggleDeviceListen();
+      return;
+    }
+    if (!mounted) return;
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('تفريغ الصوت على الجهاز (تجريبي)'),
+        content: Text(
+          'نقدر ننزّل نموذج صوت عربي (${tinyAsrSizeLabel()}) مرة واحدة، وبعدها كلامك يتحول لنص على الموبايل نفسه من غير ما الصوت يطلع بره، والنص هيظهر لك تراجعه وتعدّله قبل الإرسال. يفضل التنزيل على واي فاي، وتقدر تحذف النموذج من الإعدادات في أي وقت.',
+          style: const TextStyle(height: 1.6),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, 'cancel'),
+            child: const Text('إلغاء'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, 'device'),
+            child: const Text('استخدم خدمة الجهاز'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, 'download'),
+            child: const Text('نزّل النموذج'),
+          ),
+        ],
+      ),
+    );
+    if (choice == 'device') {
+      await _toggleDeviceListen();
+    } else if (choice == 'download') {
+      final ok = await _downloadTinyModel();
+      if (ok && mounted) await _startTinyListen();
+    }
+  }
+
+  Future<bool> _downloadTinyModel() async {
+    setState(() {
+      _tinyBusy = true;
+      _tinyDownloadProgress = 0;
+      voiceMessage = 'بننزّل نموذج الصوت (${tinyAsrSizeLabel()})...';
+    });
+    try {
+      await _tinyModel.download(onProgress: (progress) {
+        if (mounted) {
+          setState(() {
+            _tinyDownloadProgress = progress;
+            voiceMessage =
+                'بننزّل نموذج الصوت... ${(progress * 100).round()}%';
+          });
+        }
+      });
+      _tinyReady = await _tinyModel.isReady();
+      if (mounted) {
+        setState(() => voiceMessage =
+            'نموذج الصوت جاهز. صوتك هيتحول لنص على الموبايل نفسه ومش هيطلع بره.');
+      }
+      return _tinyReady;
+    } on TinyAsrDownloadCancelled {
+      if (mounted) {
+        setState(() => voiceMessage =
+            'اتلغى التنزيل. تقدر تستخدم خدمة صوت الجهاز أو تنزّل النموذج بعدين من الإعدادات.');
+      }
+      return false;
+    } on TinyAsrException catch (e) {
+      if (mounted) setState(() => voiceMessage = e.message);
+      return false;
+    } catch (_) {
+      if (mounted) {
+        setState(() => voiceMessage =
+            'تعذر تنزيل نموذج الصوت. اتأكد من النت وجرّب تاني، أو استخدم خدمة صوت الجهاز.');
+      }
+      return false;
+    } finally {
+      if (mounted) {
+        setState(() {
+          _tinyBusy = false;
+          _tinyDownloadProgress = null;
+        });
+      }
+    }
+  }
+
+  Future<void> _startTinyListen() async {
+    _ttsChannel.invokeMethod('stop').catchError((_) => null);
+    try {
+      await _tinyRecorder.start();
+      if (!mounted) return;
+      setState(() {
+        _tinyRecording = true;
+        voiceMessage =
+            'بسمعك... صوتك بيتحول لنص على الموبايل نفسه ومش بيطلع بره. دوس للإيقاف.';
+      });
+    } on TinyAsrException catch (e) {
+      if (mounted) setState(() => voiceMessage = e.message);
+    } catch (_) {
+      if (mounted) {
+        setState(() => voiceMessage =
+            'تعذر تشغيل الميكروفون للتفريغ المحلي. هنستخدم خدمة صوت الجهاز.');
+      }
+      await _toggleDeviceListen();
+    }
+  }
+
+  Future<void> _finishTinyListen() async {
+    setState(() {
+      _tinyRecording = false;
+      _tinyBusy = true;
+      voiceMessage = 'بنحوّل كلامك لنص على الجهاز...';
+    });
+    try {
+      final pcm = await _tinyRecorder.stop();
+      final text = await tinyAsrTranscribe(pcm);
+      if (!mounted) return;
+      setState(() {
+        question.text = text;
+        voiceMessage =
+            'راجع الكلام وعدّله لو فيه غلطة، وبعدين دوس «اسأل». مش هيتبعت لوحده.';
+      });
+    } on TinyAsrException catch (e) {
+      if (!mounted) return;
+      setState(() => voiceMessage =
+          '${e.message} هنستخدم خدمة صوت الجهاز بدلها.');
+      await _toggleDeviceListen();
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => voiceMessage =
+          'تعذر التفريغ على الجهاز. هنستخدم خدمة صوت الجهاز بدلها.');
+      await _toggleDeviceListen();
+    } finally {
+      if (mounted) setState(() => _tinyBusy = false);
+    }
+  }
+
+  Future<void> _toggleDeviceListen() async {
     if (listening) {
       await _speech.stop();
       if (mounted) setState(() => listening = false);
@@ -7739,8 +7900,13 @@ class _AdvisorState extends State<AdvisorPage> {
         if (words.isEmpty) return;
         if (result.finalResult) {
           question.text = words;
-          if (mounted) setState(() => listening = false);
-          ask(words);
+          if (mounted) {
+            setState(() {
+              listening = false;
+              voiceMessage =
+                  'راجع الكلام وعدّله لو فيه غلطة، وبعدين دوس «اسأل». مش هيتبعت لوحده.';
+            });
+          }
           return;
         }
         // تخفيف تحديثات النتائج الجزئية حتى لا تثقل الصفحة أثناء الكلام.
@@ -7759,6 +7925,7 @@ class _AdvisorState extends State<AdvisorPage> {
     speechSpeed =
         SpeechSpeed.fromId(prefs.getString('advisor_speech_speed'));
     selectedVoiceName = prefs.getString('advisor_voice_name');
+    _tinyReady = await _tinyModel.isReady();
     try {
       final raw = await _ttsChannel.invokeListMethod<dynamic>('listVoices');
       if (raw != null) {
@@ -7961,14 +8128,20 @@ class _AdvisorState extends State<AdvisorPage> {
             children: [
               Expanded(
                 child: FilledButton.icon(
-                  onPressed: loading ? null : _toggleListen,
+                  onPressed: loading || _tinyBusy ? null : _toggleListen,
                   style: FilledButton.styleFrom(
-                    backgroundColor: listening ? Colors.red : green,
+                    backgroundColor:
+                        listening || _tinyRecording ? Colors.red : green,
                     padding: const EdgeInsets.symmetric(vertical: 10),
                   ),
-                  icon: Icon(listening ? Icons.stop : Icons.mic),
-                  label:
-                      Text(listening ? 'بسمعك... دوس للإيقاف' : 'دوس واتكلم'),
+                  icon: Icon(listening || _tinyRecording
+                      ? Icons.stop
+                      : Icons.mic),
+                  label: Text(_tinyBusy
+                      ? 'لحظة...'
+                      : listening || _tinyRecording
+                          ? 'بسمعك... دوس للإيقاف'
+                          : 'دوس واتكلم'),
                 ),
               ),
               const SizedBox(width: 8),
@@ -8002,6 +8175,28 @@ class _AdvisorState extends State<AdvisorPage> {
             child: Text(voiceMessage!,
                 style: const TextStyle(color: Color(0xFF9A7418), height: 1.6)),
           ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 2, 12, 0),
+          child: Row(
+            children: [
+              const Icon(Icons.lock_outline, size: 15, color: muted),
+              const SizedBox(width: 5),
+              Expanded(
+                child: Text(
+                  _tinyReady
+                      ? 'تفريغ الصوت على الجهاز جاهز: صوتك مش بيطلع بره الموبايل، والنص للمراجعة قبل الإرسال.'
+                      : 'تفريغ الصوت على الجهاز (تجريبي) متاح بعد تنزيل نموذج ${tinyAsrSizeLabel()} بموافقتك.',
+                  style: const TextStyle(color: muted, fontSize: 12, height: 1.5),
+                ),
+              ),
+              if (_tinyDownloadProgress != null)
+                TextButton(
+                  onPressed: _tinyModel.cancelDownload,
+                  child: const Text('إلغاء التنزيل'),
+                ),
+            ],
+          ),
+        ),
         Padding(
           padding: const EdgeInsets.fromLTRB(12, 2, 12, 0),
           child: ExpansionTile(
@@ -8291,6 +8486,11 @@ class _ProfilePageState extends State<ProfilePage> {
   String phone = '';
   bool notifications = true;
   LocalAccountDeletionRequest? pendingDeletion;
+  // نموذج صوت TinyASR التجريبي: تنزيل بموافقة وحذف من هنا في أي وقت.
+  final _tinyModel = TinyAsrModelManager();
+  bool _tinyModelReady = false;
+  int _tinyModelBytes = 0;
+  bool _tinyModelBusy = false;
 
   @override
   void initState() {
@@ -8308,6 +8508,8 @@ class _ProfilePageState extends State<ProfilePage> {
       phone = prefs.getString('profile_phone') ?? '';
       notifications = prefs.getBool('notifications') ?? true;
       pendingDeletion = deletion;
+      _tinyModelReady = await _tinyModel.isReady();
+      _tinyModelBytes = await _tinyModel.storedBytes();
     });
   }
 
@@ -8316,6 +8518,77 @@ class _ProfilePageState extends State<ProfilePage> {
       MaterialPageRoute<void>(builder: (_) => const AuthPage()),
     );
     await _load();
+  }
+
+  Future<void> _downloadTinyModel() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('تنزيل نموذج الصوت؟'),
+        content: Text(
+          'هيتنزّل نموذج صوت عربي (${tinyAsrSizeLabel()}) مرة واحدة عشان كلامك يتحول لنص على الموبايل نفسه من غير ما الصوت يطلع بره. يفضل على واي فاي، وتقدر تحذفه من هنا في أي وقت.',
+          style: const TextStyle(height: 1.6),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('إلغاء'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('نزّل'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => _tinyModelBusy = true);
+    try {
+      await _tinyModel.download();
+      if (mounted) {
+        _showMessage(context, 'نموذج الصوت',
+            'اتنزّل نموذج الصوت وبقى جاهز في طبيب الحقل. صوتك مش هيطلع بره الموبايل.');
+      }
+    } on TinyAsrException catch (e) {
+      if (mounted) _showMessage(context, 'نموذج الصوت', e.message);
+    } catch (_) {
+      if (mounted) {
+        _showMessage(context, 'نموذج الصوت',
+            'تعذر التنزيل. اتأكد من النت وجرّب تاني.');
+      }
+    } finally {
+      if (mounted) setState(() => _tinyModelBusy = false);
+      await _load();
+    }
+  }
+
+  Future<void> _deleteTinyModel() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('حذف نموذج الصوت؟'),
+        content: const Text(
+          'هيتحذف نموذج الصوت من الجهاز، وطبيب الحقل هيرجع لخدمة صوت الجهاز. تقدر تنزّله تاني في أي وقت.',
+          style: TextStyle(height: 1.6),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('إلغاء'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('حذف'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    await _tinyModel.delete();
+    await _load();
+    if (mounted) {
+      _showMessage(context, 'نموذج الصوت', 'اتحذف نموذج الصوت من الجهاز.');
+    }
   }
 
   @override
@@ -8432,6 +8705,26 @@ class _ProfilePageState extends State<ProfilePage> {
                     builder: (_) => const PrivacyPolicyPage(),
                   ),
                 ),
+              ),
+              ListTile(
+                leading: const Icon(Icons.mic_none_outlined, color: green),
+                title: const Text('نموذج الصوت على الجهاز (تجريبي)',
+                    style: TextStyle(fontWeight: FontWeight.w800)),
+                subtitle: Text(_tinyModelReady
+                    ? 'جاهز (${tinyAsrSizeLabel(_tinyModelBytes)} على الجهاز). الصوت لا يغادر الهاتف، والنص للمراجعة قبل الإرسال.'
+                    : 'مش منزّل. التنزيل ${tinyAsrSizeLabel()} بموافقتك، والصوت لا يغادر الهاتف.'),
+                trailing: _tinyModelBusy
+                    ? const SizedBox(
+                        width: 22,
+                        height: 22,
+                        child: CircularProgressIndicator(strokeWidth: 2.5),
+                      )
+                    : TextButton(
+                        onPressed: _tinyModelReady
+                            ? _deleteTinyModel
+                            : _downloadTinyModel,
+                        child: Text(_tinyModelReady ? 'حذف' : 'تنزيل'),
+                      ),
               ),
               _SettingsTile(
                 icon: Icons.help_outline,
