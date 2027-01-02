@@ -1,0 +1,43 @@
+name: مراجعة Gemini
+
+on:
+  workflow_dispatch:
+    inputs:
+      prompt:
+        description: "سؤال أو طلب إضافي لـ Gemini (اختياري)"
+        required: false
+        type: string
+  push:
+
+permissions:
+  contents: read
+
+jobs:
+  gemini-review:
+    runs-on: ubuntu-latest
+    steps:
+      - name: جلب الكود
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: تجهيز بايثون
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: استخراج تغييرات آخر دفعة
+        run: |
+          if git rev-parse HEAD~1 >/dev/null 2>&1; then
+            git diff HEAD~1..HEAD > /tmp/changes.diff || true
+          else
+            git show --stat HEAD > /tmp/changes.diff || true
+          fi
+          wc -c /tmp/changes.diff
+
+      - name: تلخيص ومراجعة التغييرات بـ Gemini
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: gemini-3.5-flash-lite
+          EXTRA_PROMPT: ${{ inputs.prompt }}
+        run: python scripts/gemini_review.py /tmp/changes.diff
